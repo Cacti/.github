@@ -222,7 +222,7 @@ jobs:
             tests/tools/plugin-harness
 
       - name: Install PHP ${{ matrix.php }}
-        uses: Cacti/.github/actions/setup-php-composer@0000000000000000000000000000000000000000 # set after #1 merges
+        uses: Cacti/.github/actions/setup-php-composer@63d6e9f91e9327352881e8a9e17fd2e9e155e2c3 # main 2026-12-11
         with:
           php-version: ${{ matrix.php }}
           composer-version: 2.10.3
@@ -255,7 +255,7 @@ jobs:
           sudo chmod +x "$CACTI_DIR/cmd.php" "$CACTI_DIR/poller.php"
 
       - name: Initialize the Cacti database
-        uses: Cacti/.github/actions/setup-cacti-database@0000000000000000000000000000000000000000 # set after #1 merges
+        uses: Cacti/.github/actions/setup-cacti-database@63d6e9f91e9327352881e8a9e17fd2e9e155e2c3 # main 2026-12-11
         with:
           cacti-directory: cacti
 
@@ -269,7 +269,7 @@ jobs:
       # log check at the end starts from.
       - name: Install Cacti
         id: install-cacti
-        uses: Cacti/.github/actions/install-cacti@0000000000000000000000000000000000000000 # set after #1 merges
+        uses: Cacti/.github/actions/install-cacti@63d6e9f91e9327352881e8a9e17fd2e9e155e2c3 # main 2026-12-11
         with:
           cacti-directory: cacti
 
