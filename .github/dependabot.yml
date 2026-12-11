@@ -1,0 +1,11 @@
+version: 2
+updates:
+  # Covers .github/workflows and every composite action under actions/.
+  - package-ecosystem: github-actions
+    directories: ["/", "/actions/*"]
+    schedule: {interval: weekly, day: friday}
+    open-pull-requests-limit: 5
+    cooldown: {default-days: 7}
+    groups:
+      github-actions: {patterns: ["*"]}
+    commit-message: {prefix: ci, include: scope}
