@@ -1,0 +1,180 @@
+# +-------------------------------------------------------------------------+
+# | Copyright (C) 2004-2026 The Cacti Group                                 |
+# |                                                                         |
+# | This program is free software; you can redistribute it and/or           |
+# | modify it under the terms of the GNU General Public License             |
+# | as published by the Free Software Foundation; either version 2          |
+# | of the License, or (at your option) any later version.                  |
+# +-------------------------------------------------------------------------+
+
+# Shared dependency checks. A repository calls it from its own workflow;
+# see docs/supply-chain.md for the inputs and a caller example.
+
+name: Reusable Supply Chain Checks
+
+on:
+  workflow_call:
+    inputs:
+      fail_on_severity:
+        description: 'Lowest advisory severity that fails dependency review and npm audit: low, moderate, high or critical'
+        type: string
+        required: false
+        default: 'high'
+      audit_ignore:
+        description: 'Composer advisories to ignore, one per line as "<advisory ID> <reason>"'
+        type: string
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  supply-chain:
+    name: Dependency checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+
+    steps:
+      - name: Validate inputs
+        env:
+          FAIL_ON_SEVERITY: ${{ inputs.fail_on_severity }}
+          AUDIT_IGNORE: ${{ inputs.audit_ignore }}
+        run: |
+          set -euo pipefail
+          [[ "$FAIL_ON_SEVERITY" =~ ^(low|moderate|high|critical)$ ]] || { echo "fail_on_severity must be low, moderate, high or critical"; exit 1; }
+          id='(GHSA(-[a-z0-9]{4}){3}|PKSA(-[a-z0-9]{4}){3}|CVE-[0-9]{4}-[0-9]{4,7})'
+          while IFS= read -r line || [ -n "$line" ]; do
+            [[ -z "${line//[[:space:]]/}" ]] && continue
+            [[ "$line" =~ ^${id}[[:blank:]]+[^[:space:]][^[:cntrl:]]*$ ]] || { echo "audit_ignore lines must be \"<advisory ID> <reason>\""; exit 1; }
+          done <<< "$AUDIT_IGNORE"
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Find lockfiles
+        id: lockfiles
+        run: |
+          set -euo pipefail
+          # Tracked files only, outside vendor directories: a committed
+          # vendor tree carries the packages' own development lockfiles.
+          exclude=':(exclude,glob)**/vendor/**'
+          git ls-files -z -- ':(glob)**/composer.lock' "$exclude" > "$RUNNER_TEMP/composer-locks"
+          git ls-files -z -- ':(glob)**/package-lock.json' "$exclude" > "$RUNNER_TEMP/npm-locks"
+          git ls-files -z -- ':(glob)**/composer.lock' ':(glob)**/package-lock.json' \
+            ':(glob)**/npm-shrinkwrap.json' ':(glob)**/yarn.lock' ':(glob)**/pnpm-lock.yaml' \
+            ':(glob)**/bun.lock' ':(glob)**/go.mod' ':(glob)**/Cargo.lock' ':(glob)**/Gemfile.lock' \
+            ':(glob)**/poetry.lock' ':(glob)**/Pipfile.lock' ':(glob)**/pdm.lock' ':(glob)**/uv.lock' \
+            ':(glob)**/requirements*.txt' "$exclude" > "$RUNNER_TEMP/osv-locks"
+          {
+            echo "composer=$(tr -cd '\0' < "$RUNNER_TEMP/composer-locks" | wc -c | tr -d " ")"
+            echo "npm=$(tr -cd '\0' < "$RUNNER_TEMP/npm-locks" | wc -c | tr -d " ")"
+            echo "osv=$(tr -cd '\0' < "$RUNNER_TEMP/osv-locks" | wc -c | tr -d " ")"
+          } >> "$GITHUB_OUTPUT"
+
+      # The checks after this one run even when it fails, so one run reports
+      # every finding.
+      - name: Dependency review
+        if: github.event_name == 'pull_request'
+        uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
+        with:
+          fail-on-severity: ${{ inputs.fail_on_severity }}
+
+      - name: Composer audit
+        if: ${{ !cancelled() && steps.lockfiles.outcome == 'success' && steps.lockfiles.outputs.composer != '0' }}
+        env:
+          AUDIT_IGNORE: ${{ inputs.audit_ignore }}
+        run: |
+          set -euo pipefail
+          # Audits a copy of each composer.json and composer.lock, so the mount
+          # path never contains repository-controlled text. The copy gets the
+          # ignore list added to any audit.ignore entries it already has.
+          ignore=$(printf '%s\n' "$AUDIT_IGNORE" | jq -R -n '
+            [inputs | select(test("\\S")) | capture("^(?<id>\\S+)\\s+(?<reason>.*\\S)")]
+            | map({(.id): .reason}) | add // {}')
+          status=0
+          while IFS= read -r -d '' lock; do
+            case "$lock" in
+              *[[:cntrl:]]*) echo "::error::A lockfile path contains a control character"; status=1; continue ;;
+            esac
+            dir=$(dirname -- "$lock")
+            echo "::group::composer audit $lock"
+            if [ -L "$lock" ] || [ -L "$dir/composer.json" ]; then
+              echo "::error file=$lock::composer.lock and composer.json must be regular files"
+              status=1
+              echo "::endgroup::"
+              continue
+            fi
+            work=$(mktemp -d "$RUNNER_TEMP/composer.XXXXXX")
+            cp -- "$lock" "$work/composer.lock"
+            # Only audit.ignore is taken from composer.json, so a change to its
+            # repositories or other audit settings cannot narrow the audit.
+            manifest='{}'
+            if [ -f "$dir/composer.json" ]; then
+              manifest=$(cat -- "$dir/composer.json")
+            fi
+            jq -n --argjson ignore "$ignore" --argjson manifest "$manifest" '
+              {config: {audit: {ignore: ((($manifest.config.audit.ignore // {})
+                | if type == "array" then map({(.): "listed in composer.json"}) | add // {} else . end)
+                + $ignore)}}}' > "$work/composer.json"
+            docker run --rm -v "$work:/app" -w /app -e COMPOSER_HOME=/tmp/composer \
+              composer:2.10.3@sha256:2cf275428757e5435a667bfc0d038b14520ca02be2b1b70d44a05c8c19e2de48 \
+              audit --locked --abandoned=report --no-plugins --no-scripts --no-interaction || status=1
+            echo "::endgroup::"
+          done < "$RUNNER_TEMP/composer-locks"
+          exit "$status"
+
+      - name: npm audit
+        if: ${{ !cancelled() && steps.lockfiles.outcome == 'success' && steps.lockfiles.outputs.npm != '0' }}
+        env:
+          FAIL_ON_SEVERITY: ${{ inputs.fail_on_severity }}
+        run: |
+          set -euo pipefail
+          status=0
+          while IFS= read -r -d '' lock; do
+            case "$lock" in
+              *[[:cntrl:]]*) echo "::error::A lockfile path contains a control character"; status=1; continue ;;
+            esac
+            dir=$(dirname -- "$lock")
+            echo "::group::npm audit $lock"
+            if [ -L "$lock" ] || [ -L "$dir/package.json" ]; then
+              echo "::error file=$lock::package-lock.json and package.json must be regular files"
+              status=1
+              echo "::endgroup::"
+              continue
+            fi
+            # A copy, so the mount path never contains repository-controlled text.
+            work=$(mktemp -d "$RUNNER_TEMP/npm.XXXXXX")
+            cp -- "$lock" "$work/package-lock.json"
+            if [ -f "$dir/package.json" ]; then
+              cp -- "$dir/package.json" "$work/package.json"
+            fi
+            docker run --rm -v "$work:/app:ro" -w /app \
+              node:24.24.0-alpine@sha256:0b019592717d952c939500c73f855a8441f7b6d0b9ad4b4cdcaf086c7de477c4 \
+              npm audit --package-lock-only --audit-level="$FAIL_ON_SEVERITY" || status=1
+            echo "::endgroup::"
+          done < "$RUNNER_TEMP/npm-locks"
+          exit "$status"
+
+      - name: OSV-Scanner
+        if: ${{ !cancelled() && steps.lockfiles.outcome == 'success' && steps.lockfiles.outputs.osv != '0' }}
+        run: |
+          set -euo pipefail
+          # The lockfiles are passed explicitly so OSV-Scanner checks the same
+          # tracked files as the steps above, including .gitignore'd ones.
+          args=()
+          while IFS= read -r -d '' lock; do
+            args+=(--lockfile "/src/$lock")
+          done < "$RUNNER_TEMP/osv-locks"
+          status=0
+          docker run --rm -v "$PWD:/src:ro" -w /src \
+            ghcr.io/google/osv-scanner:v2.7.1@sha256:a70ffffc2bfd33482953e5d6b64c6fcdb30239717a07b0f0d3ab2859ce3e4cde \
+            scan source "${args[@]}" || status=$?
+          # 128 means none of the lockfiles listed any packages.
+          if [ "$status" = 128 ]; then
+            echo "OSV-Scanner found no packages in the lockfiles"
+            status=0
+          fi
+          exit "$status"
