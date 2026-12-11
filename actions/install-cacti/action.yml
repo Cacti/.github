@@ -1,0 +1,49 @@
+# +-------------------------------------------------------------------------+
+# | Copyright (C) 2004-2026 The Cacti Group                                 |
+# |                                                                         |
+# | This program is free software; you can redistribute it and/or           |
+# | modify it under the terms of the GNU General Public License             |
+# | as published by the Free Software Foundation; either version 2          |
+# | of the License, or (at your option) any later version.                  |
+# +-------------------------------------------------------------------------+
+
+name: Install Cacti
+description: >-
+  Write include/config.php for the database created by setup-cacti-database,
+  run the CLI installer and record the size of log/cacti.log afterwards, so a
+  later step can check only what was logged after installation.
+
+inputs:
+  cacti-directory:
+    description: Cacti checkout directory relative to the workspace.
+    default: cacti
+
+outputs:
+  log-offset-file:
+    description: File holding the byte size of log/cacti.log right after installation.
+    value: ${{ steps.install.outputs.log-offset-file }}
+
+runs:
+  using: composite
+  steps:
+    - name: Write config.php and run the installer
+      id: install
+      shell: bash
+      env:
+        CACTI_DIRECTORY: ${{ inputs.cacti-directory }}
+      run: |
+        set -euo pipefail
+        [[ "$CACTI_DIRECTORY" =~ ^[A-Za-z0-9_][A-Za-z0-9_./-]*$ && "$CACTI_DIRECTORY" != *..* ]] \
+          || { echo "cacti-directory must be a relative path inside the workspace"; exit 1; }
+
+        cd "$GITHUB_WORKSPACE/$CACTI_DIRECTORY"
+
+        sed -e 's/localhost/127.0.0.1/g' include/config.php.dist > include/config.php
+        chmod 664 include/config.php
+
+        sudo php cli/install_cacti.php --accept-eula --install --force
+
+        # A log check reads only what is written from here on.
+        sudo touch log/cacti.log
+        sudo stat -c %s log/cacti.log > "$RUNNER_TEMP/cacti-log-offset"
+        echo "log-offset-file=$RUNNER_TEMP/cacti-log-offset" >> "$GITHUB_OUTPUT"

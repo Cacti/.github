@@ -1,0 +1,102 @@
+# +-------------------------------------------------------------------------+
+# | Copyright (C) 2004-2026 The Cacti Group                                 |
+# |                                                                         |
+# | This program is free software; you can redistribute it and/or           |
+# | modify it under the terms of the GNU General Public License             |
+# | as published by the Free Software Foundation; either version 2          |
+# | of the License, or (at your option) any later version.                  |
+# +-------------------------------------------------------------------------+
+
+name: Setup PHP and Composer
+description: Install a pinned PHP and Composer toolchain, restore the Composer download cache and optionally run composer install.
+
+inputs:
+  php-version:
+    description: PHP version understood by shivammathur/setup-php, for example 8.4.
+    required: true
+  composer-version:
+    description: Composer version to install.
+    default: 2.10.3
+  coverage:
+    description: Coverage driver to enable (none, xdebug or pcov).
+    default: none
+  extensions:
+    description: Comma-separated PHP extensions to enable.
+    default: ''
+  ini-values:
+    description: Comma-separated php.ini settings.
+    default: ''
+  dependency-mode:
+    description: Cache namespace for the dependency contract, for example locked.
+    default: locked
+  cache-dependency-path:
+    description: File whose content invalidates the Composer download cache.
+    default: composer.lock
+  install-args:
+    description: Arguments passed to composer install; leave empty to skip installation.
+    default: ''
+  cache:
+    description: Set to 'false' to skip restoring the Composer download cache.
+    default: 'true'
+
+runs:
+  using: composite
+  steps:
+    - name: Validate inputs
+      shell: bash
+      env:
+        PHP_VERSION: ${{ inputs.php-version }}
+        COMPOSER_VERSION: ${{ inputs.composer-version }}
+        COVERAGE: ${{ inputs.coverage }}
+      run: |
+        set -euo pipefail
+        [[ "$PHP_VERSION" =~ ^[0-9]+\.[0-9]+$ ]] || { echo "php-version must look like 8.4"; exit 1; }
+        [[ "$COMPOSER_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "composer-version must look like 2.10.3"; exit 1; }
+        [[ "$COVERAGE" =~ ^(none|xdebug|pcov)$ ]] || { echo "coverage must be none, xdebug or pcov"; exit 1; }
+
+    - name: Setup PHP ${{ inputs.php-version }}
+      # No release tag treats PHP 8.6 as stable yet; 2.40.0 predates that change.
+      uses: shivammathur/setup-php@5ce7e2e576dd15b63ab967b972e95cf477a3a6a0 # main 2026-12-07, after 2.40.0
+      with:
+        php-version: ${{ inputs.php-version }}
+        coverage: ${{ inputs.coverage }}
+        extensions: ${{ inputs.extensions }}
+        ini-values: ${{ inputs.ini-values }}
+        tools: composer:${{ inputs.composer-version }}
+
+    - name: Resolve Composer cache directory
+      if: inputs.cache != 'false'
+      id: composer-cache
+      shell: bash
+      env:
+        CACHE_DEPENDENCY_PATH: ${{ inputs.cache-dependency-path }}
+      run: |
+        set -euo pipefail
+        echo "directory=$(composer config cache-files-dir)" >> "$GITHUB_OUTPUT"
+        # hashFiles() rejects relative '.' segments such as released/./composer.lock.
+        path="$CACHE_DEPENDENCY_PATH"
+        while [[ "$path" == *'/./'* ]]; do
+          path="${path//\/.\//\/}"
+        done
+        path="${path#./}"
+        printf 'lockfile=%s\n' "$path" >> "$GITHUB_OUTPUT"
+
+    - name: Restore Composer download cache
+      if: inputs.cache != 'false'
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.composer-cache.outputs.directory }}
+        key: ${{ runner.os }}-composer-${{ inputs.dependency-mode }}-php-${{ inputs.php-version }}-${{ hashFiles(steps.composer-cache.outputs.lockfile) }}
+        restore-keys: |
+          ${{ runner.os }}-composer-${{ inputs.dependency-mode }}-php-${{ inputs.php-version }}-
+
+    - name: Install Composer dependencies
+      if: inputs.install-args != ''
+      shell: bash
+      env:
+        COMPOSER_INSTALL_ARGS: ${{ inputs.install-args }}
+      run: |
+        set -euo pipefail
+        # The arguments come from the calling workflow, not from event data.
+        # shellcheck disable=SC2086
+        composer install ${COMPOSER_INSTALL_ARGS}

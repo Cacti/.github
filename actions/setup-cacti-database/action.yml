@@ -1,0 +1,49 @@
+# +-------------------------------------------------------------------------+
+# | Copyright (C) 2004-2026 The Cacti Group                                 |
+# |                                                                         |
+# | This program is free software; you can redistribute it and/or           |
+# | modify it under the terms of the GNU General Public License             |
+# | as published by the Free Software Foundation; either version 2          |
+# | of the License, or (at your option) any later version.                  |
+# +-------------------------------------------------------------------------+
+
+name: Setup the Cacti database
+description: >-
+  Write a root client config for a MariaDB service on 127.0.0.1, create the
+  cactiuser account, import cacti.sql into the cacti database and record the
+  PHP binary path. Expects the service to run with root password cactiroot,
+  which is a fixed test value for a throwaway container.
+
+inputs:
+  cacti-directory:
+    description: Cacti checkout directory relative to the workspace.
+    default: cacti
+
+runs:
+  using: composite
+  steps:
+    - name: Create the database and import the schema
+      shell: bash
+      env:
+        CACTI_DIRECTORY: ${{ inputs.cacti-directory }}
+      run: |
+        set -euo pipefail
+        [[ "$CACTI_DIRECTORY" =~ ^[A-Za-z0-9_][A-Za-z0-9_./-]*$ && "$CACTI_DIRECTORY" != *..* ]] \
+          || { echo "cacti-directory must be a relative path inside the workspace"; exit 1; }
+
+        echo "::add-mask::cactiroot"
+        printf '[client]\nuser = root\npassword = cactiroot\nhost = 127.0.0.1\n' > ~/.my.cnf
+        chmod 600 ~/.my.cnf
+
+        db() { mysql --defaults-file="$HOME/.my.cnf" "$@"; }
+
+        db -e 'CREATE DATABASE IF NOT EXISTS cacti;'
+        for host in localhost 127.0.0.1; do
+          db -e "CREATE USER IF NOT EXISTS 'cactiuser'@'$host' IDENTIFIED BY 'cactiuser';"
+          db -e "GRANT ALL PRIVILEGES ON cacti.* TO 'cactiuser'@'$host';"
+          db -e "GRANT SELECT ON mysql.time_zone_name TO 'cactiuser'@'$host';"
+        done
+
+        db -e 'FLUSH PRIVILEGES;'
+        db cacti < "$GITHUB_WORKSPACE/$CACTI_DIRECTORY/cacti.sql"
+        db -e "INSERT INTO settings (name, value) VALUES ('path_php_binary', '$(command -v php)')" cacti
