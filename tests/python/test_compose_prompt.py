@@ -8,13 +8,16 @@
 # +-------------------------------------------------------------------------+
 """Tests for scripts/compose_prompt.py and prompts/security-review-plugin.md."""
 
+import io
 import os
 import re
 import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from unittest import mock
 
 REPO = Path(__file__).resolve().parents[2]
 # The scripts are the "scripts" package at the repository root, as the
@@ -68,23 +71,26 @@ class ComposeTest(unittest.TestCase):
         Path(repo, "setup.php").symlink_to(target)
         self.assertFalse(compose_prompt.is_plugin(repo))
 
-    def test_cli_writes_the_prompt(self):
+    def test_cli_prints_the_prompt_for_the_working_directory(self):
         repo = self.repo_with("<?php\nfunction plugin_x_install() {}\n")
-        base = Path(repo, "base.md")
-        base.write_text(BASE, encoding="utf-8")
-        out = Path(repo, "out.md")
-        env = dict(os.environ, PYTHONPATH=str(REPO))
-        result = subprocess.run([sys.executable, "-P", "-m", "scripts.compose_prompt", "--base", "base.md",
-                                 "--repo", ".", "--output", "out.md"], env=env, capture_output=True, text=True,
-                                check=True, cwd=repo)
-        self.assertIn("plugin section included", result.stdout)
-        self.assertIn("## Cacti plugin review", out.read_text(encoding="utf-8"))
+        prompts = Path(repo, "prompts")
+        prompts.mkdir()
+        Path(prompts, "security-review.md").write_text(BASE, encoding="utf-8")
+        with mock.patch.object(compose_prompt, "BASE_PROMPT", prompts / "security-review.md"), \
+                redirect_stdout(io.StringIO()) as out, redirect_stderr(io.StringIO()) as err:
+            cwd = os.getcwd()
+            os.chdir(repo)
+            try:
+                self.assertEqual(compose_prompt.main([]), 0)
+            finally:
+                os.chdir(cwd)
+        self.assertTrue(out.getvalue().startswith(BASE.rstrip("\n")))
+        self.assertIn("## Cacti plugin review", out.getvalue())
+        self.assertIn("plugin section included", err.getvalue())
 
-    def test_paths_outside_the_work_areas_are_refused(self):
-        self.assertEqual(compose_prompt.confined("."), Path(compose_prompt.BASE_DIR))
-        for outside in ("/etc/hosts", "../outside.md"):
-            with self.subTest(path=outside), self.assertRaises(SystemExit):
-                compose_prompt.confined(outside)
+    def test_cli_takes_no_path_arguments(self):
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            compose_prompt.main(["--base", "/etc/hosts"])
 
 
 class SectionTest(unittest.TestCase):

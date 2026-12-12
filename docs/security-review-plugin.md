@@ -16,23 +16,19 @@ The section names each family, its location and its fix, and keeps the base
 prompt's output format and decision line. Like the base prompt, it forbids
 exploit steps, payloads and lists of sibling occurrences in the review.
 
-`scripts/compose_prompt.py` builds the prompt a review runs with: the base
-prompt unchanged, then the plugin section when `--plugin true` is given or,
-with `--plugin auto` (the default), when the repository's `setup.php` defines
-a `plugin_<name>_install()` function.
+`scripts/compose_prompt.py` prints the prompt a review runs with: the base
+prompt `prompts/security-review.md` unchanged, then the plugin section when
+`--plugin true` is given or, with `--plugin auto` (the default), when
+`setup.php` in the working directory defines a `plugin_<name>_install()`
+function. It takes no path arguments. The base prompt is not in this
+repository yet; it arrives with the reusable review workflow.
 
-`--base` is the base security review prompt; this repository does not carry
-one yet, so the example uses a placeholder path. `--plugin auto` reads
-`setup.php` from `--repo`. In a workflow, point `--repo` at the base
-revision's checkout, or pass `--plugin true` for a plugin repository, so a
-pull request cannot drop the section from its own review by renaming the
-install function.
-
-The paths it takes must lie inside the working directory.
+In a workflow, run it from the checkout of the base revision, or pass
+`--plugin true` for a plugin repository, so a pull request cannot drop the
+section from its own review by renaming the install function.
 
 ```sh
-PYTHONPATH=. python3 -P -m scripts.compose_prompt --base path/to/security-review.md \
-  --plugin auto --repo ../plugin_example --output /tmp/security-review.md
+cd plugin-base && PYTHONPATH=../shared python3 -P -m scripts.compose_prompt --plugin auto > ../prompt.md
 ```
 
 The core functions the section names were checked with `git grep` against
