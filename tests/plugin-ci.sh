@@ -34,6 +34,7 @@ validate() {
 	out=$(env -i PATH="$PATH" GITHUB_OUTPUT=/dev/null \
 		PLUGIN_DIR=cycle CACTI_REF=1.2.x PHP_VERSION=8.4 E2E_PREFIX= COVERAGE_THRESHOLD=100 \
 		TOOLS_REF=$sha EXTRA_PHP_EXTENSIONS= EXTRA_APT_PACKAGES= REQUIRED_PLUGINS= \
+		CORE_DEV_TOOLS='lint php-cs-fixer phpstan' POLLER_WAIT_SECONDS=0 LOG_EXCLUDE_PATTERN= EXTRA_COVERAGE= \
 		"$@" bash -e -c "$script" 2>&1) || status=$?
 	printf '%s\n%s' "$status" "$out"
 }
@@ -59,6 +60,12 @@ accept
 accept CACTI_REF=develop E2E_PREFIX=MAINT COVERAGE_THRESHOLD=80 PHP_VERSION=8.6
 accept CACTI_REF=$sha EXTRA_PHP_EXTENSIONS='sockets, ssh2' EXTRA_APT_PACKAGES='libssh2-1 jq'
 accept REQUIRED_PLUGINS="thold@develop syslog@release/4.2 monitor@$sha"
+accept CORE_DEV_TOOLS='lint php-cs-fixer'
+accept CORE_DEV_TOOLS=
+accept POLLER_WAIT_SECONDS=1800
+accept LOG_EXCLUDE_PATTERN='BACKUP WARNING: Cacti Backup Plugin is Disabled by User'
+accept LOG_EXCLUDE_PATTERN=$'first line\nsecond|third'
+accept EXTRA_COVERAGE=$'coverage/e2e.xml\ncoverage/e2e/*.xml\n'
 
 for ref in develop release/1.2.31 0123456 ABCDEF0123ABCDEF0123ABCDEF0123ABCDEF0123 "$sha"$'\n'x ''; do
 	reject 'tools_ref must be a full commit SHA' TOOLS_REF="$ref"
@@ -77,6 +84,18 @@ reject 'required_plugins entries must look like name@ref' REQUIRED_PLUGINS='thol
 reject 'required_plugins refs must be a branch, tag or full commit SHA' REQUIRED_PLUGINS=thold@0123abc
 reject 'required_plugins must not list plugin_dir itself' REQUIRED_PLUGINS=cycle@develop
 reject 'extra_php_extensions must be' EXTRA_PHP_EXTENSIONS=$'sockets,\nssh2'
+reject 'core_dev_tools entries must be' CORE_DEV_TOOLS='lint; id'
+reject 'core_dev_tools entries must be' CORE_DEV_TOOLS='lint psalm'
+reject 'poller_wait_seconds must be' POLLER_WAIT_SECONDS=1801
+reject 'poller_wait_seconds must be' POLLER_WAIT_SECONDS=1.5
+reject 'poller_wait_seconds must be' POLLER_WAIT_SECONDS=-1
+reject 'log_exclude_pattern must be' LOG_EXCLUDE_PATTERN='WARNING|'
+reject 'log_exclude_pattern must be' LOG_EXCLUDE_PATTERN=$'WARNING\n'
+reject 'log_exclude_pattern must be' LOG_EXCLUDE_PATTERN='.*'
+reject 'log_exclude_pattern must be' LOG_EXCLUDE_PATTERN='(unclosed'
+reject 'extra_coverage entries must be' EXTRA_COVERAGE='/tmp/clover.xml'
+reject 'extra_coverage entries must be' EXTRA_COVERAGE='../clover.xml'
+reject 'extra_coverage entries must be' EXTRA_COVERAGE='a.xml; id'
 
 if [ "$failures" -gt 0 ]; then
 	echo "$failures check(s) failed"

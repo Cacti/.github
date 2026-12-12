@@ -42,6 +42,16 @@ on:
         type: boolean
         required: false
         default: false
+      core_dev_tools:
+        description: 'With install_core_dev, the tools to run on the plugin: any of lint, php-cs-fixer and phpstan, space-separated; empty runs none'
+        type: string
+        required: false
+        default: 'lint php-cs-fixer phpstan'
+      keep_url_path:
+        description: 'Keep the url_path that the Cacti installer wrote, for example /cacti/, instead of rewriting it to / for the end-to-end server'
+        type: boolean
+        required: false
+        default: false
       test_command:
         description: 'Test command, run from the Cacti directory; it writes Clover coverage to $CACTI_COVERAGE_CLOVER'
         type: string
@@ -54,6 +64,11 @@ on:
         default: 100
       coverage_unmeasured:
         description: 'Newline-separated plugin files a unit process cannot load, exempt from the coverage report'
+        type: string
+        required: false
+        default: ''
+      extra_coverage:
+        description: 'Newline-separated Clover files or globs, relative to the plugin directory, merged into the coverage report that the changed-line gate reads'
         type: string
         required: false
         default: ''
@@ -72,6 +87,16 @@ on:
         type: string
         required: false
         default: ''
+      pre_install_commands:
+        description: 'Shell commands run in the plugin directory before the plugin is installed, after the required plugins'
+        type: string
+        required: false
+        default: ''
+      post_install_commands:
+        description: 'Shell commands run in the plugin directory right after the plugin is installed, for example to remove what pre_install_commands created'
+        type: string
+        required: false
+        default: ''
       run_poller:
         description: 'Run one forced poller cycle after the tests'
         type: boolean
@@ -82,6 +107,16 @@ on:
         type: string
         required: false
         default: 'FATAL:|ERROR:|WARNING:'
+      log_exclude_pattern:
+        description: 'Extended regular expression for lines that log_error_pattern matches but that are expected; empty excludes nothing'
+        type: string
+        required: false
+        default: ''
+      poller_wait_seconds:
+        description: 'Seconds, at most 1800, to wait after the poller for background Cacti processes of the web user to exit before the log is checked; 0 does not wait'
+        type: number
+        required: false
+        default: 0
       extra_php_extensions:
         description: 'Comma-separated PHP extensions added to the base set, for example sockets'
         type: string
@@ -154,6 +189,10 @@ jobs:
           EXTRA_PHP_EXTENSIONS: ${{ inputs.extra_php_extensions }}
           EXTRA_APT_PACKAGES: ${{ inputs.extra_apt_packages }}
           REQUIRED_PLUGINS: ${{ inputs.required_plugins }}
+          CORE_DEV_TOOLS: ${{ inputs.core_dev_tools }}
+          POLLER_WAIT_SECONDS: ${{ inputs.poller_wait_seconds }}
+          LOG_EXCLUDE_PATTERN: ${{ inputs.log_exclude_pattern }}
+          EXTRA_COVERAGE: ${{ inputs.extra_coverage }}
         run: |
           set -euo pipefail
           [[ "$PLUGIN_DIR" =~ ^[A-Za-z0-9_-]+$ ]] || { echo "plugin_dir must be a plain directory name"; exit 1; }
@@ -170,6 +209,22 @@ jobs:
             [[ ! "${item#*@}" =~ ^[0-9a-f]{7,39}$ ]] || { echo "required_plugins refs must be a branch, tag or full commit SHA"; exit 1; }
             [[ "${item%%@*}" != "$PLUGIN_DIR" ]] || { echo "required_plugins must not list plugin_dir itself"; exit 1; }
           done
+          for tool in $CORE_DEV_TOOLS; do
+            [[ "$tool" == lint || "$tool" == php-cs-fixer || "$tool" == phpstan ]] || { echo "core_dev_tools entries must be lint, php-cs-fixer or phpstan"; exit 1; }
+          done
+          [[ "$POLLER_WAIT_SECONDS" =~ ^[0-9]+$ && "$POLLER_WAIT_SECONDS" -le 1800 ]] || { echo "poller_wait_seconds must be a whole number of seconds from 0 to 1800"; exit 1; }
+          if [ -n "$LOG_EXCLUDE_PATTERN" ]; then
+            # A pattern that matches an empty or arbitrary line, such as a
+            # trailing newline or "a|", would hide every log line.
+            probe=$(printf '\n%s\n' 'cacti-ci-probe')
+            status=0
+            printf '%s\n' "$probe" | grep -E -- "$LOG_EXCLUDE_PATTERN" > /dev/null 2>&1 || status=$?
+            [ "$status" -eq 1 ] || { echo "log_exclude_pattern must be a valid extended regular expression that does not match an empty line"; exit 1; }
+          fi
+          while IFS= read -r glob; do
+            [[ -z "${glob//[[:space:]]/}" ]] && continue
+            [[ "$glob" =~ ^[A-Za-z0-9_][A-Za-z0-9_./*?-]*$ && "$glob" != *..* ]] || { echo "extra_coverage entries must be relative paths or globs inside the plugin directory"; exit 1; }
+          done <<< "$EXTRA_COVERAGE"
           {
             echo "php-extensions=intl, mysql, gd, ldap, gmp, xml, curl, json, mbstring, snmp${EXTRA_PHP_EXTENSIONS:+, $EXTRA_PHP_EXTENSIONS}"
             # Callers may run a matrix over cacti_ref, so it goes in the artifact name.
@@ -284,9 +339,31 @@ jobs:
             sudo php cli/plugin_manage.php --plugin="${item%%@*}" --install --enable
           done
 
+      - name: Run the pre-install commands
+        if: inputs.pre_install_commands != ''
+        working-directory: cacti/plugins/${{ inputs.plugin_dir }}
+        env:
+          PRE_INSTALL_COMMANDS: ${{ inputs.pre_install_commands }}
+          BASE_REF: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          git config --global --add safe.directory "$PWD"
+          bash -euo pipefail -c "$PRE_INSTALL_COMMANDS"
+
       - name: Install the plugin
         working-directory: cacti
         run: sudo php cli/plugin_manage.php --plugin="$PLUGIN_DIR" --install --enable
+
+      - name: Run the post-install commands
+        if: inputs.post_install_commands != ''
+        working-directory: cacti/plugins/${{ inputs.plugin_dir }}
+        env:
+          POST_INSTALL_COMMANDS: ${{ inputs.post_install_commands }}
+          BASE_REF: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          git config --global --add safe.directory "$PWD"
+          bash -euo pipefail -c "$POST_INSTALL_COMMANDS"
 
       - name: Check the plugin's PHP syntax
         working-directory: cacti/plugins/${{ inputs.plugin_dir }}
@@ -335,6 +412,8 @@ jobs:
       # PHP's built-in server as the web user.
       - name: Serve Cacti for the end-to-end tests
         working-directory: cacti
+        env:
+          KEEP_URL_PATH: ${{ inputs.keep_url_path }}
         run: |
           set -euo pipefail
           p="$GITHUB_WORKSPACE"
@@ -343,7 +422,11 @@ jobs:
             p=$(dirname "$p")
           done
 
-          sudo sed -i "s#^\$url_path = .*#\$url_path = '/';#" include/config.php
+          # keep_url_path leaves the configured path for tests that serve Cacti
+          # under it themselves.
+          if [ "$KEEP_URL_PATH" != true ]; then
+            sudo sed -i "s#^\$url_path = .*#\$url_path = '/';#" include/config.php
+          fi
           # The runner keeps the server log; the web user only writes to it.
           # shellcheck disable=SC2024
           sudo -u www-data nohup php -S "$CACTI_E2E_HOST" -t "$CACTI_DIR" > "$RUNNER_TEMP/cacti-web.log" 2>&1 &
@@ -373,6 +456,7 @@ jobs:
         working-directory: cacti
         env:
           TEST_COMMAND: ${{ inputs.test_command }}
+          BASE_REF: ${{ github.event.pull_request.base.sha }}
         run: |
           set -euo pipefail
           mkdir -p "$(dirname "$CACTI_COVERAGE_CLOVER")"
@@ -393,11 +477,88 @@ jobs:
           BASE_REF: ${{ github.event.pull_request.base.sha }}
           COVERAGE_THRESHOLD: ${{ inputs.coverage_threshold }}
           COVERAGE_UNMEASURED: ${{ inputs.coverage_unmeasured }}
+          EXTRA_COVERAGE: ${{ inputs.extra_coverage }}
         run: |
           set -euo pipefail
           git config --global --add safe.directory "$PWD"
           mapfile -t unmeasured < <(printf '%s\n' "$COVERAGE_UNMEASURED" | sed '/^[[:space:]]*$/d')
-          php "$GITHUB_WORKSPACE/ci-tools/tests/tools/plugin-harness/patch-coverage.php" "$CACTI_COVERAGE_CLOVER" "$BASE_REF" "$COVERAGE_THRESHOLD" "${unmeasured[@]}"
+          report="$CACTI_COVERAGE_CLOVER"
+
+          mapfile -t patterns < <(printf '%s\n' "$EXTRA_COVERAGE" | sed '/^[[:space:]]*$/d')
+          if [ "${#patterns[@]}" -gt 0 ]; then
+            extra=()
+            for pattern in "${patterns[@]}"; do
+              # The patterns were validated as relative globs; expansion is intended.
+              # shellcheck disable=SC2206
+              matches=($pattern)
+              [ -e "${matches[0]}" ] || { echo "extra_coverage matches no file: $pattern"; exit 1; }
+              extra+=("${matches[@]}")
+            done
+
+            report="$(dirname "$CACTI_COVERAGE_CLOVER")/clover-merged.xml"
+            cat > "$RUNNER_TEMP/merge-clover.php" <<'PHP'
+          <?php
+          // Usage: merge-clover.php <output> <base.xml> <extra.xml>...
+          // Adds the files and lines of each extra Clover report to the base
+          // report; a line that appears in both gets the sum of its counts.
+          $out   = $argv[1];
+          $files = array_slice($argv, 2);
+          $doc   = new DOMDocument();
+
+          if (!@$doc->load(array_shift($files))) {
+              fwrite(STDERR, "Cannot read the base coverage report\n");
+              exit(2);
+          }
+
+          $xpath   = new DOMXPath($doc);
+          $project = $xpath->query('//project')->item(0);
+          $index   = [];
+
+          foreach ($xpath->query('//file') as $node) {
+              $index[$node->getAttribute('name')] = $node;
+          }
+
+          foreach ($files as $path) {
+              $extra = new DOMDocument();
+
+              if (!@$extra->load($path)) {
+                  fwrite(STDERR, "Cannot read the coverage report $path\n");
+                  exit(2);
+              }
+
+              foreach ((new DOMXPath($extra))->query('//file') as $node) {
+                  $name = $node->getAttribute('name');
+
+                  if (!isset($index[$name])) {
+                      $index[$name] = $doc->importNode($node, true);
+                      $project->appendChild($index[$name]);
+                      continue;
+                  }
+
+                  $lines = [];
+
+                  foreach ($index[$name]->getElementsByTagName('line') as $line) {
+                      $lines[$line->getAttribute('num') . ':' . $line->getAttribute('type')] = $line;
+                  }
+
+                  foreach ($node->getElementsByTagName('line') as $line) {
+                      $key = $line->getAttribute('num') . ':' . $line->getAttribute('type');
+
+                      if (isset($lines[$key])) {
+                          $lines[$key]->setAttribute('count', (string) ((int) $lines[$key]->getAttribute('count') + (int) $line->getAttribute('count')));
+                      } else {
+                          $index[$name]->appendChild($doc->importNode($line, true));
+                      }
+                  }
+              }
+          }
+
+          $doc->save($out);
+          PHP
+            php "$RUNNER_TEMP/merge-clover.php" "$report" "$CACTI_COVERAGE_CLOVER" "${extra[@]}"
+          fi
+
+          php "$GITHUB_WORKSPACE/ci-tools/tests/tools/plugin-harness/patch-coverage.php" "$report" "$BASE_REF" "$COVERAGE_THRESHOLD" "${unmeasured[@]}"
 
       - name: Upload the coverage report
         if: always()
@@ -410,14 +571,20 @@ jobs:
       - name: Lint, check the coding standard and analyse the plugin
         if: inputs.install_core_dev
         working-directory: cacti
+        env:
+          CORE_DEV_TOOLS: ${{ inputs.core_dev_tools }}
         run: |
           set -euo pipefail
           sed -i '/plugins/d' .phpstan.neon
           # Setup permissions cleared the execute bits of the vendored tools.
           sudo chmod +x include/vendor/bin/*
-          composer run-script lint "$CACTI_DIR/plugins/$PLUGIN_DIR"
-          composer run-script php-cs-fixer "$CACTI_DIR/plugins/$PLUGIN_DIR"
-          ./include/vendor/bin/phpstan analyse --no-progress --level 6 "$CACTI_DIR/plugins/$PLUGIN_DIR"
+          for tool in $CORE_DEV_TOOLS; do
+            case "$tool" in
+              lint) composer run-script lint "$CACTI_DIR/plugins/$PLUGIN_DIR" ;;
+              php-cs-fixer) composer run-script php-cs-fixer "$CACTI_DIR/plugins/$PLUGIN_DIR" ;;
+              phpstan) ./include/vendor/bin/phpstan analyse --no-progress --level 6 "$CACTI_DIR/plugins/$PLUGIN_DIR" ;;
+            esac
+          done
 
       - name: Run the Cacti poller
         if: inputs.run_poller
@@ -435,6 +602,27 @@ jobs:
             exit 1
           fi
 
+      # poller.php waits for its own children, so this covers processes that a
+      # plugin or a test started in the background as the web user. The built-in
+      # web server runs as the same user and is left out.
+      - name: Wait for background Cacti processes
+        if: (success() || failure()) && inputs.poller_wait_seconds > 0
+        env:
+          POLLER_WAIT_SECONDS: ${{ inputs.poller_wait_seconds }}
+        run: |
+          set -euo pipefail
+          busy() {
+            pgrep -u www-data -a -f '(^|/)php[0-9.]* ' | grep -F -v -- ' -S ' || return 1
+          }
+          while busy > "$RUNNER_TEMP/cacti-background"; do
+            if [ "$SECONDS" -ge "$POLLER_WAIT_SECONDS" ]; then
+              echo "Background processes were still running after $POLLER_WAIT_SECONDS seconds:"
+              cat "$RUNNER_TEMP/cacti-background"
+              exit 1
+            fi
+            sleep 2
+          done
+
       - name: Show the Cacti log
         if: always()
         run: |
@@ -447,6 +635,7 @@ jobs:
         if: success() || failure()
         env:
           LOG_ERROR_PATTERN: ${{ inputs.log_error_pattern }}
+          LOG_EXCLUDE_PATTERN: ${{ inputs.log_exclude_pattern }}
           LOG_OFFSET_FILE: ${{ steps.install-cacti.outputs.log-offset-file }}
         run: |
           set -euo pipefail
@@ -461,7 +650,15 @@ jobs:
           sudo tail -c "+$((offset + 1))" "$CACTI_DIR/log/cacti.log" | tee "$window" > /dev/null
 
           status=0
-          grep -E -- "$LOG_ERROR_PATTERN" "$window" || status=$?
+          if [ -n "$LOG_EXCLUDE_PATTERN" ]; then
+            matches="$RUNNER_TEMP/cacti-log-matches"
+            grep -E -- "$LOG_ERROR_PATTERN" "$window" > "$matches" || status=$?
+            if [ "$status" -eq 0 ]; then
+              grep -E -v -- "$LOG_EXCLUDE_PATTERN" "$matches" || status=$?
+            fi
+          else
+            grep -E -- "$LOG_ERROR_PATTERN" "$window" || status=$?
+          fi
 
           if [ "$status" -eq 0 ]; then
             echo "The Cacti log has entries matching $LOG_ERROR_PATTERN"
