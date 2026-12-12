@@ -19,7 +19,6 @@ import argparse
 import os
 import re
 import sys
-import tempfile
 from pathlib import Path
 
 PLUGIN_SECTION = Path(__file__).resolve().parent.parent / "prompts" / "security-review-plugin.md"
@@ -30,18 +29,15 @@ MAX_SETUP_BYTES = 1_000_000
 _INSTALL_FUNCTION = re.compile(r"^[ \t]*function[ \t]+&?[ \t]*plugin_[A-Za-z0-9_]+_install[ \t]*\(", re.M | re.I)
 
 
+BASE_DIR = os.path.realpath(os.getcwd())
+
+
 def confined(path_text):
-    """Resolve a path argument and require it inside the working directory,
-    RUNNER_TEMP or the temporary directory, where a workflow keeps its files."""
-    resolved = os.path.realpath(path_text)
-    roots = [os.getcwd(), tempfile.gettempdir()]
-    if os.environ.get("RUNNER_TEMP"):
-        roots.append(os.environ["RUNNER_TEMP"])
-    for root in roots:
-        root = os.path.realpath(root)
-        if os.path.commonpath([root, resolved]) == root:
-            return Path(resolved)
-    raise SystemExit(f"{path_text} is outside the working directory and the temporary directory")
+    """Resolve a path argument and require it inside the working directory."""
+    resolved = os.path.realpath(os.path.join(BASE_DIR, path_text))
+    if os.path.commonpath([BASE_DIR, resolved]) != BASE_DIR:
+        raise SystemExit(f"{path_text} is outside the working directory")
+    return Path(resolved)
 
 
 def is_plugin(repo):

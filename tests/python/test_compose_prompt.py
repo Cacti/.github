@@ -74,16 +74,17 @@ class ComposeTest(unittest.TestCase):
         base.write_text(BASE, encoding="utf-8")
         out = Path(repo, "out.md")
         env = dict(os.environ, PYTHONPATH=str(REPO))
-        result = subprocess.run([sys.executable, "-P", "-m", "scripts.compose_prompt", "--base", str(base),
-                                 "--repo", repo, "--output", str(out)], env=env, capture_output=True, text=True,
-                                check=True)
+        result = subprocess.run([sys.executable, "-P", "-m", "scripts.compose_prompt", "--base", "base.md",
+                                 "--repo", ".", "--output", "out.md"], env=env, capture_output=True, text=True,
+                                check=True, cwd=repo)
         self.assertIn("plugin section included", result.stdout)
         self.assertIn("## Cacti plugin review", out.read_text(encoding="utf-8"))
 
     def test_paths_outside_the_work_areas_are_refused(self):
-        self.assertTrue(str(compose_prompt.confined(".")).endswith(Path.cwd().name))
-        with self.assertRaises(SystemExit):
-            compose_prompt.confined("/etc/hosts")
+        self.assertEqual(compose_prompt.confined("."), Path(compose_prompt.BASE_DIR))
+        for outside in ("/etc/hosts", "../outside.md"):
+            with self.subTest(path=outside), self.assertRaises(SystemExit):
+                compose_prompt.confined(outside)
 
 
 class SectionTest(unittest.TestCase):

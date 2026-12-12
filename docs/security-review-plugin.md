@@ -28,8 +28,7 @@ revision's checkout, or pass `--plugin true` for a plugin repository, so a
 pull request cannot drop the section from its own review by renaming the
 install function.
 
-The paths it takes must lie inside the working directory, `RUNNER_TEMP` or
-the temporary directory.
+The paths it takes must lie inside the working directory.
 
 ```sh
 PYTHONPATH=. python3 -P -m scripts.compose_prompt --base path/to/security-review.md \
