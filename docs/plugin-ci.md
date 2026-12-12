@@ -15,17 +15,22 @@ The job runs these steps in order:
 4. Create the database from `cacti.sql` (`setup-cacti-database`), install the
    locked Cacti fixture and Pest harness with the `setup-plugin-dependencies`
    action from `tools_ref`, install Cacti (`install-cacti`), then the required
-   plugins and the plugin through the CLI.
+   plugins and the plugin through the CLI. `pre_install_commands` runs just
+   before the plugin is installed and `post_install_commands` just after.
 5. Run `php -l` on every plugin PHP file, then `plugin_checks` if set.
 6. Generate core function stubs (`CACTI_STUBS`) and check `stub_check_files`.
 7. Serve Cacti with PHP's built-in server for end-to-end tests and export the
-   `CACTI_E2E_*` variables (and `<e2e_prefix>_E2E_*` if set).
-8. Run `test_command`. On pull requests, require `coverage_threshold` percent
-   of the changed PHP lines to be covered, then upload `coverage/`.
-9. With `install_core_dev`, run Cacti's lint, php-cs-fixer and PHPStan level 6
-   on the plugin.
-10. Run the poller as the web user if `run_poller` is set, and fail when a log
-    line written after installation matches `log_error_pattern`.
+   `CACTI_E2E_*` variables (and `<e2e_prefix>_E2E_*` if set). The server
+   rewrites `url_path` to `/` unless `keep_url_path` is set.
+8. Run `test_command`. On pull requests, merge any `extra_coverage` reports into
+   the Clover report, require `coverage_threshold` percent of the changed PHP
+   lines to be covered, then upload `coverage/`.
+9. With `install_core_dev`, run the `core_dev_tools` (Cacti's lint, php-cs-fixer
+   and PHPStan level 6 by default) on the plugin.
+10. Run the poller as the web user if `run_poller` is set, wait up to
+    `poller_wait_seconds` for background processes of the web user to exit, and
+    fail when a log line written after installation matches `log_error_pattern`
+    and not `log_exclude_pattern`.
 
 ## Permissions and pinning
 
@@ -46,15 +51,22 @@ PHP setup, the database and the Cacti install use the composite actions in
 | `tools_ref` | string | required | Full 40-character `Cacti/cacti` commit SHA to load the plugin harness and dependency action from. |
 | `cacti_ref` | string | `1.2.x` | `Cacti/cacti` branch, tag or commit to install. |
 | `php_versions` | string | `["8.2", "8.3", "8.4", "8.5", "8.6"]` | JSON list of PHP versions. A `develop` `cacti_ref` needs PHP 8.3 or later. |
-| `install_core_dev` | boolean | `false` | Install Cacti's development tools from the core lock and run lint, php-cs-fixer and PHPStan on the plugin. Use with a `develop` fixture. |
-| `test_command` | string | Pest with the plugin's `phpunit.xml` | Run from the Cacti directory. It writes Clover coverage to `$CACTI_COVERAGE_CLOVER`. |
+| `install_core_dev` | boolean | `false` | Install Cacti's development tools from the core lock and run the `core_dev_tools` on the plugin. Use with a `develop` fixture. |
+| `core_dev_tools` | string | `lint php-cs-fixer phpstan` | With `install_core_dev`, the tools to run, space-separated: `lint`, `php-cs-fixer` and `phpstan`. An empty value runs none and keeps the tools installed, for example for Pest. |
+| `keep_url_path` | boolean | `false` | Keep the `url_path` that the installer wrote, for example `/cacti/`, instead of rewriting it to `/`. The built-in server still serves Cacti at `/`, so use it for tests that serve Cacti under that path themselves. |
+| `test_command` | string | Pest with the plugin's `phpunit.xml` | Run from the Cacti directory. It writes Clover coverage to `$CACTI_COVERAGE_CLOVER`. `BASE_REF` holds the pull request base SHA. |
 | `coverage_threshold` | number | `100` | Minimum percentage of changed PHP lines a pull request must cover. |
+| `extra_coverage` | string | `''` | Newline-separated Clover files or globs, relative to the plugin directory, merged into the coverage report that the changed-line gate reads. Counts of a line that appears in more than one report are added. A pattern that matches no file fails the gate; the gate runs on pull requests only. |
 | `coverage_unmeasured` | string | `''` | Newline-separated plugin files a unit process cannot load, exempt from the coverage report. |
 | `e2e_prefix` | string | `''` | Also export `CACTI_E2E_*` as `<prefix>_E2E_*`, for example `MAINT`. |
 | `stub_check_files` | string | `''` | Newline-separated plugin files of hand-written core stubs to check against the installed Cacti. |
 | `plugin_checks` | string | `''` | Shell commands run in the plugin directory after it is installed, before the tests. `BASE_REF` holds the pull request base SHA. |
+| `pre_install_commands` | string | `''` | Shell commands run in the plugin directory before the plugin is installed, after the required plugins. `BASE_REF` holds the pull request base SHA. |
+| `post_install_commands` | string | `''` | Shell commands run in the plugin directory right after the plugin is installed, for example to remove what `pre_install_commands` created. `BASE_REF` holds the pull request base SHA. |
 | `run_poller` | boolean | `true` | Run one forced poller cycle after the tests. |
 | `log_error_pattern` | string | `FATAL:\|ERROR:\|WARNING:` | Extended regular expression that fails the job when it matches a log line written after installation. |
+| `log_exclude_pattern` | string | `''` | Extended regular expression for lines that `log_error_pattern` matches but that are expected. Empty excludes nothing. Keep it specific: it hides every matching line. It is rejected when it matches an empty line; separate alternatives with `\|`. |
+| `poller_wait_seconds` | number | `0` | Seconds, at most 1800, to wait after the poller for `php` processes of the web user, other than the built-in server, to exit before the log is shown and checked. The step fails if they are still running. `0` does not wait. |
 | `extra_php_extensions` | string | `''` | Comma-separated extensions added to `intl, mysql, gd, ldap, gmp, xml, curl, json, mbstring, snmp`. |
 | `extra_apt_packages` | string | `''` | Space-separated Ubuntu packages added to the base set. |
 | `required_plugins` | string | `''` | Space-separated `name@ref` list, where `ref` is a branch, tag or full commit SHA. Each `Cacti/plugin_<name>` is checked out at `ref` and installed before the plugin; it gets no Composer install of its own. |
@@ -109,6 +121,25 @@ jobs:
       install_core_dev: ${{ matrix.cacti == 'develop' }}
 ```
 
+The new inputs default to the earlier behavior, so a caller that does not set
+them is unchanged. Each one is passed to the shell through `env`, never
+interpolated into a script. This example sets several of them:
+
+```yaml
+    with:
+      plugin_dir: flowview
+      tools_ref: <cacti-sha>
+      install_core_dev: true
+      core_dev_tools: lint php-cs-fixer      # keep Pest, skip PHPStan
+      keep_url_path: true                    # tests expect /cacti/plugins/...
+      pre_install_commands: cp config.php.dist config.php
+      post_install_commands: rm -f config.php
+      log_exclude_pattern: 'BACKUP WARNING: Cacti Backup Plugin is Disabled by User'
+      poller_wait_seconds: 120
+      # The test command writes coverage/e2e.xml next to the main report.
+      extra_coverage: coverage/e2e.xml
+```
+
 Check names change when a repository moves to this workflow. They take the form
 `<calling job> / PHP <version>`, or `<calling job> (<matrix values>) / PHP <version>`
 when the calling job has a matrix, for example `integration-test (develop) / PHP 8.4`.
@@ -118,5 +149,7 @@ Update any required status checks in branch protection at the same time.
 
 `tests/plugin-ci.sh` checks that `tools_ref` is required and has no default,
 that the shared tooling is checked out at `tools_ref`, and runs the
-"Validate inputs" step against accepted and rejected inputs. The Workflow
+"Validate inputs" step against accepted and rejected inputs, including
+`core_dev_tools`, `poller_wait_seconds`, `log_exclude_pattern` and
+`extra_coverage`. The Workflow
 Checks workflow runs it with actionlint and zizmor on every pull request.
