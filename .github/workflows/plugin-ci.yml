@@ -212,7 +212,7 @@ jobs:
           for tool in $CORE_DEV_TOOLS; do
             [[ "$tool" == lint || "$tool" == php-cs-fixer || "$tool" == phpstan ]] || { echo "core_dev_tools entries must be lint, php-cs-fixer or phpstan"; exit 1; }
           done
-          [[ "$POLLER_WAIT_SECONDS" =~ ^[0-9]+$ && "$POLLER_WAIT_SECONDS" -le 1800 ]] || { echo "poller_wait_seconds must be a whole number of seconds from 0 to 1800"; exit 1; }
+          [[ "$POLLER_WAIT_SECONDS" =~ ^[0-9]{1,4}$ && "$POLLER_WAIT_SECONDS" -le 1800 ]] || { echo "poller_wait_seconds must be a whole number of seconds from 0 to 1800"; exit 1; }
           if [ -n "$LOG_EXCLUDE_PATTERN" ]; then
             # A pattern that matches an empty or arbitrary line, such as a
             # trailing newline or "a|", would hide every log line.

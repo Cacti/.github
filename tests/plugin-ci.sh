@@ -88,6 +88,7 @@ reject 'core_dev_tools entries must be' CORE_DEV_TOOLS='lint; id'
 reject 'core_dev_tools entries must be' CORE_DEV_TOOLS='lint psalm'
 reject 'poller_wait_seconds must be' POLLER_WAIT_SECONDS=1801
 reject 'poller_wait_seconds must be' POLLER_WAIT_SECONDS=1.5
+reject 'poller_wait_seconds must be' POLLER_WAIT_SECONDS=18446744073709551615
 reject 'poller_wait_seconds must be' POLLER_WAIT_SECONDS=-1
 reject 'log_exclude_pattern must be' LOG_EXCLUDE_PATTERN='WARNING|'
 reject 'log_exclude_pattern must be' LOG_EXCLUDE_PATTERN=$'WARNING\n'

@@ -62,10 +62,10 @@ PHP setup, the database and the Cacti install use the composite actions in
 | `stub_check_files` | string | `''` | Newline-separated plugin files of hand-written core stubs to check against the installed Cacti. |
 | `plugin_checks` | string | `''` | Shell commands run in the plugin directory after it is installed, before the tests. `BASE_REF` holds the pull request base SHA. |
 | `pre_install_commands` | string | `''` | Shell commands run in the plugin directory before the plugin is installed, after the required plugins. `BASE_REF` holds the pull request base SHA. |
-| `post_install_commands` | string | `''` | Shell commands run in the plugin directory right after the plugin is installed, for example to remove what `pre_install_commands` created. |
+| `post_install_commands` | string | `''` | Shell commands run in the plugin directory right after the plugin is installed, for example to remove what `pre_install_commands` created. `BASE_REF` holds the pull request base SHA. |
 | `run_poller` | boolean | `true` | Run one forced poller cycle after the tests. |
 | `log_error_pattern` | string | `FATAL:\|ERROR:\|WARNING:` | Extended regular expression that fails the job when it matches a log line written after installation. |
-| `log_exclude_pattern` | string | `''` | Extended regular expression for lines that `log_error_pattern` matches but that are expected. Empty excludes nothing. It must not match an empty line, which would hide every entry; separate alternatives with `\|`. |
+| `log_exclude_pattern` | string | `''` | Extended regular expression for lines that `log_error_pattern` matches but that are expected. Empty excludes nothing. Keep it specific: it hides every matching line. It is rejected when it matches an empty line; separate alternatives with `\|`. |
 | `poller_wait_seconds` | number | `0` | Seconds, at most 1800, to wait after the poller for `php` processes of the web user, other than the built-in server, to exit before the log is shown and checked. The step fails if they are still running. `0` does not wait. |
 | `extra_php_extensions` | string | `''` | Comma-separated extensions added to `intl, mysql, gd, ldap, gmp, xml, curl, json, mbstring, snmp`. |
 | `extra_apt_packages` | string | `''` | Space-separated Ubuntu packages added to the base set. |
