@@ -144,7 +144,14 @@ def unquote_path(text):
 
 
 _HUNK = re.compile(r"^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
-_BINARY = re.compile(r"^Binary files (.*) and (.*) differ$")
+def binary_names(line):
+    """For a "Binary files A and B differ" line, every way to read it as two
+    names, since a name may itself contain " and "; otherwise []."""
+    prefix, suffix = "Binary files ", " differ"
+    if not (line.startswith(prefix) and line.endswith(suffix)):
+        return []
+    parts = line[len(prefix):-len(suffix)].split(" and ")
+    return [(" and ".join(parts[:k]), " and ".join(parts[k:])) for k in range(1, len(parts))]
 
 
 def parse_diff(diff_text):
@@ -179,8 +186,8 @@ def parse_diff(diff_text):
                 path = target[2:] if target.endswith(PHP_SUFFIXES) else None
             else:
                 raise DiffError("unexpected file header")
-        elif in_header and (binary := _BINARY.match(raw)):
-            if any(unquote_path(n).endswith(PHP_SUFFIXES) for n in binary.groups()):
+        elif in_header and (readings := binary_names(raw)):
+            if any(unquote_path(n).endswith(PHP_SUFFIXES) for pair in readings for n in pair):
                 raise DiffError("a PHP file is shown as binary; run git diff with --text")
         elif raw.startswith("@@"):
             m = _HUNK.match(raw)

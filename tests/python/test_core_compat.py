@@ -203,7 +203,7 @@ class CheckTest(unittest.TestCase):
     def test_ignores_methods_comments_and_builtins(self):
         report = core_compat.check(self.core, "1.2.29", self.diff, PLUGIN)
         lines = {h["line"] for h in report["hits"]}
-        for needle in ("$x->cacti_exec", "Example::cacti_exec", "// cacti_exec", "cacti_log('ok')", "strlen("):
+        for needle in ("->cacti_exec", "Example::cacti_exec", "// cacti_exec", "cacti_log('ok')", "strlen("):
             self.assertNotIn(line_of(self.setup_text, needle), lines, needle)
 
     def test_develop_outside_range(self):
@@ -366,6 +366,9 @@ class DiffParsingTest(unittest.TestCase):
         with self.assertRaises(core_compat.DiffError):
             core_compat.parse_diff(diff)
         image = "diff --git a/i.png b/i.png\nindex 1..2 100644\nBinary files a/i.png and b/i.png differ\n"
+        tricky = "diff --git a/x and y.php b/x and y.php\nBinary files a/x and y.php and b/x and y.php differ\n"
+        with self.assertRaises(core_compat.DiffError):
+            core_compat.parse_diff(tricky)
         self.assertEqual(core_compat.parse_diff(image), [])
         layout = self.layout(diff)
         (layout / "plugin" / "INFO").write_text("[info]\ncompat = 1.2.29\n")

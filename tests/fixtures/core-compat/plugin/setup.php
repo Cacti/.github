@@ -8,11 +8,11 @@ function example_poller_bottom() {
 	cacti_exec('/bin/true', array(), $output);
 	cacti_exec('/bin/true', array(), $output, 30);
 	cacti_exec('/bin/true', array(), $output, 'host', 30, 'extra');
-	$x->cacti_exec('/bin/true');
+	(new Example())->cacti_exec('/bin/true');
 	Example::cacti_exec('/bin/true');
 	// cacti_exec('/bin/commented');
 	cacti_log('ok');
-	strlen('builtin');
+	$length = strlen('builtin');
 	cacti_exec(
 		'/bin/multiline',
 		array()

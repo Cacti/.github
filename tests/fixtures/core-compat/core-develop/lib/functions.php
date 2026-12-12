@@ -3,7 +3,7 @@
  * function commented_out($a) {}
  */
 function cacti_log(mixed $string, bool $output = false, string $environ = 'CMDPHP', mixed $level = '') : bool {
-	$sql = "function in_a_string($x)";
+	$sql = "function in_a_string(\$x)";
 	return true;
 }
 
@@ -22,13 +22,13 @@ function &by_reference_return(&$value, int ...$rest) {
 
 function nested_defaults($a = array(1, 2), $b = ['x' => [3, 4]], $c = null) {
 	$text = <<<EOT
-function in_heredoc($z) {
+function in_heredoc(\$z) {
 EOT;
 }
 
 class Device {
 	public function method_not_global($id) {
-		if (true) {
+		if ($id) {
 			return Device::class;
 		}
 	}
