@@ -1,0 +1,119 @@
+# +-------------------------------------------------------------------------+
+# | Copyright (C) 2004-2026 The Cacti Group                                 |
+# |                                                                         |
+# | This program is free software; you can redistribute it and/or           |
+# | modify it under the terms of the GNU General Public License             |
+# | as published by the Free Software Foundation; either version 2          |
+# | of the License, or (at your option) any later version.                  |
+# +-------------------------------------------------------------------------+
+
+# Advisory AI review of a Dependabot pull request, ported from Cacti core's
+# ai-dependency-review workflow: one comment that starts with VERDICT: OK,
+# CHECK or RISKY. It never fails, so it cannot block a merge. See
+# docs/ai-review.md.
+#
+# Pull requests opened by Dependabot read secrets from the Dependabot secret
+# store, not from Actions secrets: the caller's ANTHROPIC_API_KEY must be a
+# Dependabot secret. Until it is, the job reports that it skipped and passes.
+
+name: Reusable AI Dependency Review
+
+on:
+  workflow_call:
+    inputs:
+      workflow_ref:
+        description: 'Full Cacti/.github commit SHA to load the scripts and prompt from; the same commit as the uses: pin'
+        type: string
+        required: true
+      model:
+        description: 'Model ID; empty for the default'
+        type: string
+        required: false
+        default: ''
+    secrets:
+      ANTHROPIC_API_KEY:
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  dependency-review:
+    name: AI dependency review
+    # Dependabot opened the pull request and made the push that triggered
+    # this run; a person pushing to its branch does not get a review. The
+    # actor check only narrows the runs: it grants nothing, and under
+    # pull_request a fork never receives the secret.
+    if: github.event_name == 'pull_request' && github.actor == 'dependabot[bot]' && github.event.pull_request.user.login == 'dependabot[bot]' # zizmor: ignore[bot-conditions] -- narrowing only
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: write
+    concurrency:
+      group: ai-dependency-review-${{ github.repository }}-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
+    env:
+      HAS_KEY: ${{ secrets.ANTHROPIC_API_KEY != '' }}
+
+    steps:
+      - name: Validate inputs
+        env:
+          WORKFLOW_REF: ${{ inputs.workflow_ref }}
+          MODEL: ${{ inputs.model }}
+        run: |
+          set -euo pipefail
+          [[ "$WORKFLOW_REF" =~ ^[0-9a-f]{40}$ ]] || { echo "workflow_ref must be a full commit SHA"; exit 1; }
+          [[ -z "$MODEL" || "$MODEL" =~ ^[a-z0-9][a-z0-9.-]*$ ]] || { echo "model must be a model ID"; exit 1; }
+
+      - name: Report a missing key
+        if: env.HAS_KEY != 'true'
+        run: |
+          set -euo pipefail
+          echo '::notice::AI dependency review skipped: ANTHROPIC_API_KEY is not a Dependabot secret.'
+          printf '## Dependency review did not run\n\nANTHROPIC_API_KEY is not set in the Dependabot secrets.\n' >> "$GITHUB_STEP_SUMMARY"
+
+      # The base revision supplies dependabot.yml and composer.json; nothing
+      # from the update runs.
+      - name: Checkout the target branch
+        if: env.HAS_KEY == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: repo
+          persist-credentials: false
+
+      - name: Checkout the shared scripts
+        if: env.HAS_KEY == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: Cacti/.github
+          ref: ${{ inputs.workflow_ref }}
+          persist-credentials: false
+          path: shared
+          sparse-checkout: |
+            scripts
+            prompts
+
+      - name: Read Dependabot metadata
+        if: env.HAS_KEY == 'true'
+        id: meta
+        uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
+
+      - name: Review the update
+        if: env.HAS_KEY == 'true'
+        working-directory: repo
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          GITHUB_TOKEN: ${{ github.token }}
+          DEPENDENCY_REVIEW_MODEL: ${{ inputs.model }}
+          DEPENDENCY_PROMPT_FILE: ${{ github.workspace }}/shared/prompts/dependency-review.md
+          DEP_NAMES: ${{ steps.meta.outputs.dependency-names }}
+          DEP_TYPE: ${{ steps.meta.outputs.dependency-type }}
+          UPDATE_TYPE: ${{ steps.meta.outputs.update-type }}
+          ECOSYSTEM: ${{ steps.meta.outputs.package-ecosystem }}
+          DEP_DIRECTORY: ${{ steps.meta.outputs.directory }}
+          PREVIOUS_VERSION: ${{ steps.meta.outputs.previous-version }}
+          NEW_VERSION: ${{ steps.meta.outputs.new-version }}
+          TARGET_BRANCH: ${{ github.event.pull_request.base.ref }}
+        run: python3 -I ../shared/scripts/dependency_review.py
