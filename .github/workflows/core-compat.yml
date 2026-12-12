@@ -1,0 +1,137 @@
+# +-------------------------------------------------------------------------+
+# | Copyright (C) 2004-2026 The Cacti Group                                 |
+# |                                                                         |
+# | This program is free software; you can redistribute it and/or           |
+# | modify it under the terms of the GNU General Public License             |
+# | as published by the Free Software Foundation; either version 2          |
+# | of the License, or (at your option) any later version.                  |
+# +-------------------------------------------------------------------------+
+
+# Checks the core function calls a plugin pull request adds against Cacti
+# core on every branch inside the plugin's INFO compat range. See
+# docs/core-compat.md for the inputs and a caller example.
+
+name: Core Compatibility
+
+on:
+  workflow_call:
+    inputs:
+      # No default: a branch would let the scripts change under a caller that
+      # pinned this workflow. Callers pass the commit of their uses: line.
+      workflow_ref:
+        description: 'Full Cacti/.github commit SHA to load the scripts and prompt from; use the commit of the uses: reference'
+        type: string
+        required: true
+      plugin_info:
+        description: 'Path of the plugin INFO file, relative to the repository root'
+        type: string
+        required: false
+        default: 'INFO'
+      blocking:
+        description: 'Fail the check when a hit stands; by default the check only reports'
+        type: boolean
+        required: false
+        default: false
+      model:
+        description: 'Model that judges the borderline hits'
+        type: string
+        required: false
+        default: 'claude-opus-5-5'
+    secrets:
+      ANTHROPIC_API_KEY:
+        description: 'Model API key; without it borderline hits are listed unjudged'
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  core-compat:
+    name: core compatibility
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      pull-requests: write   # one advisory comment, updated in place
+    concurrency:
+      group: core-compat-${{ github.repository }}-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
+    env:
+      # The scripts run as the "scripts" package of the shared checkout; -P
+      # keeps the working directory off the import path.
+      PYTHONPATH: ${{ github.workspace }}/shared
+
+    steps:
+      - name: Validate inputs
+        env:
+          WORKFLOW_REF: ${{ inputs.workflow_ref }}
+          PLUGIN_INFO: ${{ inputs.plugin_info }}
+          MODEL: ${{ inputs.model }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          [[ "$WORKFLOW_REF" =~ ^[0-9a-f]{40}$ ]] || { echo "workflow_ref must be a full commit SHA"; exit 1; }
+          [[ "$PLUGIN_INFO" =~ ^[A-Za-z0-9_][A-Za-z0-9_./-]*$ && "$PLUGIN_INFO" != *..* ]] || { echo "plugin_info must be a relative path inside the repository"; exit 1; }
+          [[ "$MODEL" =~ ^[a-z0-9][a-z0-9.-]*$ ]] || { echo "model must be a model ID"; exit 1; }
+          [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ && "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "missing pull request commits"; exit 1; }
+
+      - name: Checkout the plugin
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # The pull request head, so the diff's line numbers match the files.
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: plugin
+          fetch-depth: 0
+
+      - name: Checkout the shared scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: Cacti/.github
+          ref: ${{ inputs.workflow_ref }}
+          persist-credentials: false
+          path: shared
+          sparse-checkout: |
+            scripts
+            prompts
+
+      # The scripts use a fixed layout in the workspace: the plugin in plugin/,
+      # work files in core-compat/.
+      - name: List the core functions on each branch
+        run: |
+          set -euo pipefail
+          mkdir core-compat
+          python3 -P -m scripts.core_functions
+
+      # The plugin is read, never executed: no dependency install, hooks or
+      # diff drivers from the pull request.
+      - name: Check the changed lines
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PLUGIN_INFO: ${{ inputs.plugin_info }}
+        run: |
+          set -euo pipefail
+          # --text: a .gitattributes in the pull request must not hide PHP changes
+          # as binary. The script decodes the names git still quotes.
+          git -C plugin -c core.quotePath=false diff --text --no-ext-diff --no-textconv --no-color --src-prefix=a/ --dst-prefix=b/ "$BASE_SHA...$HEAD_SHA" -- '*.php' '*.inc' > core-compat/pr.diff
+          python3 -P -m scripts.core_compat check
+
+      - name: Judge the borderline hits
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          CORE_COMPAT_MODEL: ${{ inputs.model }}
+          PLUGIN_INFO: ${{ inputs.plugin_info }}
+        run: python3 -P -m scripts.core_compat judge
+
+      # Also after a failed step, so the summary shows whatever was found, but
+      # only once the check has written a report.
+      - name: Report
+        if: ${{ !cancelled() && hashFiles('core-compat/report.json') != '' }}
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          BLOCKING: ${{ inputs.blocking }}
+        run: python3 -P -m scripts.core_compat publish --blocking "$BLOCKING"

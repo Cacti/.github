@@ -8,6 +8,9 @@ Shared GitHub Actions workflows and composite actions for Cacti repositories.
   example. `docs/actions.md` covers the composite actions.
 - Checks for the workflows live in `tests/<name>.sh`; the Workflow Checks
   workflow runs them with actionlint and zizmor.
+- Python scripts that workflows run live in the `scripts/` package and model
+  prompts in `prompts/`. Workflows check both out from `Cacti/.github` at the
+  caller's pinned commit; the scripts' tests live in `tests/python/`.
 
 Call a shared workflow or action at a full commit SHA, not at a branch, so a
 change here reaches a repository only when that repository updates its pin:

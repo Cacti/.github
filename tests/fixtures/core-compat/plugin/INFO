@@ -1,0 +1,5 @@
+; comment
+[info]
+name = example
+version = 1.0
+compat = 1.2.29
