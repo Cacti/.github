@@ -39,7 +39,7 @@ def confined(path_text):
         roots.append(os.environ["RUNNER_TEMP"])
     for root in roots:
         root = os.path.realpath(root)
-        if resolved == root or resolved.startswith(root + os.sep):
+        if os.path.commonpath([root, resolved]) == root:
             return Path(resolved)
     raise SystemExit(f"{path_text} is outside the working directory and the temporary directory")
 
@@ -70,14 +70,17 @@ def compose(base_text, plugin_mode, repo):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Compose the security review prompt for a repository.")
-    parser.add_argument("--base", required=True, type=confined, help="base security review prompt")
+    parser.add_argument("--base", required=True, help="base security review prompt")
     parser.add_argument("--plugin", choices=("true", "false", "auto"), default="auto")
-    parser.add_argument("--repo", type=confined, default=".", help="checkout to inspect for --plugin auto")
-    parser.add_argument("--output", required=True, type=confined)
+    parser.add_argument("--repo", default=".", help="checkout to inspect for --plugin auto")
+    parser.add_argument("--output", required=True)
     args = parser.parse_args(argv)
 
-    text, added = compose(args.base.read_text(encoding="utf-8"), args.plugin, args.repo)
-    args.output.write_text(text, encoding="utf-8")
+    base = confined(args.base)
+    repo = confined(args.repo)
+    output = confined(args.output)
+    text, added = compose(base.read_text(encoding="utf-8"), args.plugin, repo)
+    output.write_text(text, encoding="utf-8")
     print("plugin section " + ("included" if added else "not included"))
     return 0
 
