@@ -98,6 +98,60 @@ reject 'extra_coverage entries must be' EXTRA_COVERAGE='/tmp/clover.xml'
 reject 'extra_coverage entries must be' EXTRA_COVERAGE='../clover.xml'
 reject 'extra_coverage entries must be' EXTRA_COVERAGE='a.xml; id'
 
+# The "Read the unmeasured file list" step merges the coverage_unmeasured input
+# with .github/coverage-unmeasured.txt into $RUNNER_TEMP/coverage-unmeasured.list.
+unmeasured_script=$(yq '.jobs.plugin-tests.steps[] | select(.name == "Read the unmeasured file list") | .run' "$workflow")
+[ -n "$unmeasured_script" ] || { echo 'FAIL: no Read the unmeasured file list step'; exit 1; }
+
+# Usage: unmeasured_run <input> <file content or -> for no file>; prints the
+# status on the first line, then the merged list (or the error output).
+unmeasured_run() {
+	local dir status=0 out
+	dir=$(mktemp -d)
+	mkdir -p "$dir/plugin/.github" "$dir/plugin/lib" "$dir/tmp"
+	touch "$dir/plugin/a.php" "$dir/plugin/lib/x.php" "$dir/plugin/lib/y.php"
+	[ "$2" = - ] || printf '%s' "$2" > "$dir/plugin/.github/coverage-unmeasured.txt"
+	out=$(cd "$dir/plugin" && env -i PATH="$PATH" RUNNER_TEMP="$dir/tmp" COVERAGE_UNMEASURED="$1" \
+		bash -e -c "$unmeasured_script" 2>&1) || status=$?
+	[ "$status" -ne 0 ] || out=$(cat "$dir/tmp/coverage-unmeasured.list")
+	rm -rf "$dir"
+	printf '%s\n%s' "$status" "$out"
+}
+
+expect_list() {
+	local expected=$1 result got
+	shift
+	result=$(unmeasured_run "$@")
+	[ "${result%%$'\n'*}" = 0 ] || { fail "unmeasured rejected: $* (${result#*$'\n'})"; return; }
+	# The command substitution drops a trailing newline, so an empty list leaves just the status.
+	got=${result#0}
+	got=${got#$'\n'}
+	[ "$got" = "$expected" ] || fail "unmeasured list for $*: got $got"
+}
+
+expect_reject() {
+	local result
+	result=$(unmeasured_run "$@")
+	[ "${result%%$'\n'*}" != 0 ] || fail "unmeasured accepted: $*"
+	[[ "$result" == *'coverage-unmeasured.txt'* ]] || fail "unmeasured wrong message for $*: ${result#*$'\n'}"
+}
+
+expect_list '' '' -
+expect_list $'b.php\nc.php' $'b.php\n\nc.php\n' -
+expect_list $'a.php\nb.php' '' $'# comment\n  a.php  \r\nb.php # trailing\n\n'
+expect_list $'a.php\nb.php' $'b.php\n' $'a.php\nb.php'
+expect_list $'a.php\nlib/x.php\nlib/y.php' '' $'a.php\nlib/*.php'
+expect_list a.php '' $'a.php\nmissing/*.php'
+expect_list 'last.php' '' 'last.php'
+expect_reject '' '/etc/passwd'
+expect_reject '' '../other/x.php'
+expect_reject '' 'lib/../../x.php'
+expect_reject '' 'a.php; id'
+# shellcheck disable=SC2016
+expect_reject '' '$(id).php'
+expect_reject '' '-rf'
+expect_reject '' 'a b.php'
+
 if [ "$failures" -gt 0 ]; then
 	echo "$failures check(s) failed"
 	exit 1
