@@ -4,7 +4,8 @@
 #
 # Adapted from Cacti/cacti .github/scripts/issue_triage.py at 007df5d2015d1577be00d066db2658cbdfff1ebd
 # for use as a reusable workflow: the prompt path comes from the environment
-# and the security comment links to the calling repository
+# and the security comment links to the calling repository. The code-fence
+# regex groups its alternatives explicitly; it matches the same text.
 # tests/python/test_ai_review.py checks the copy against that source.
 """
 Label a newly opened issue from a model classification.
@@ -113,7 +114,7 @@ def allowed_values() -> str:
 def parse_classification(reply: str) -> "dict | None":
     """Return the classification object, or None when the reply is malformed."""
     text = reply.strip()
-    text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text)
+    text = re.sub(r"(?:^```(?:json)?\s*)|(?:\s*```$)", "", text)
     start, end = text.find("{"), text.rfind("}")
     if start < 0 or end < start:
         return None
