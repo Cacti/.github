@@ -16,8 +16,10 @@ the Cacti core prompt it comes from.
 """
 
 import argparse
+import os
 import re
 import sys
+import tempfile
 from pathlib import Path
 
 PLUGIN_SECTION = Path(__file__).resolve().parent.parent / "prompts" / "security-review-plugin.md"
@@ -26,6 +28,20 @@ PLUGIN_SECTION = Path(__file__).resolve().parent.parent / "prompts" / "security-
 MAX_SETUP_BYTES = 1_000_000
 
 _INSTALL_FUNCTION = re.compile(r"^[ \t]*function[ \t]+&?[ \t]*plugin_[A-Za-z0-9_]+_install[ \t]*\(", re.M | re.I)
+
+
+def confined(path_text):
+    """Resolve a path argument and require it inside the working directory,
+    RUNNER_TEMP or the temporary directory, where a workflow keeps its files."""
+    resolved = os.path.realpath(path_text)
+    roots = [os.getcwd(), tempfile.gettempdir()]
+    if os.environ.get("RUNNER_TEMP"):
+        roots.append(os.environ["RUNNER_TEMP"])
+    for root in roots:
+        root = os.path.realpath(root)
+        if resolved == root or resolved.startswith(root + os.sep):
+            return Path(resolved)
+    raise SystemExit(f"{path_text} is outside the working directory and the temporary directory")
 
 
 def is_plugin(repo):
@@ -54,10 +70,10 @@ def compose(base_text, plugin_mode, repo):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Compose the security review prompt for a repository.")
-    parser.add_argument("--base", required=True, type=Path, help="base security review prompt")
+    parser.add_argument("--base", required=True, type=confined, help="base security review prompt")
     parser.add_argument("--plugin", choices=("true", "false", "auto"), default="auto")
-    parser.add_argument("--repo", type=Path, default=Path("."), help="checkout to inspect for --plugin auto")
-    parser.add_argument("--output", required=True, type=Path)
+    parser.add_argument("--repo", type=confined, default=".", help="checkout to inspect for --plugin auto")
+    parser.add_argument("--output", required=True, type=confined)
     args = parser.parse_args(argv)
 
     text, added = compose(args.base.read_text(encoding="utf-8"), args.plugin, args.repo)

@@ -80,6 +80,11 @@ class ComposeTest(unittest.TestCase):
         self.assertIn("plugin section included", result.stdout)
         self.assertIn("## Cacti plugin review", out.read_text(encoding="utf-8"))
 
+    def test_paths_outside_the_work_areas_are_refused(self):
+        self.assertTrue(str(compose_prompt.confined(".")).endswith(Path.cwd().name))
+        with self.assertRaises(SystemExit):
+            compose_prompt.confined("/etc/hosts")
+
 
 class SectionTest(unittest.TestCase):
     def test_covers_each_family(self):
