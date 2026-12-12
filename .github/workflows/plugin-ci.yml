@@ -481,7 +481,7 @@ jobs:
           file=.github/coverage-unmeasured.txt
           printf '%s\n' "$COVERAGE_UNMEASURED" | sed '/^[[:space:]]*$/d' > "$list"
 
-          if [ -L "$file" ]; then
+          if [ -L .github ] || [ -L "$file" ]; then
             echo "$file must be a regular file, not a symbolic link"
             exit 1
           fi
@@ -490,12 +490,17 @@ jobs:
             while IFS= read -r entry || [ -n "$entry" ]; do
               entry="$(printf '%s' "$entry" | tr -d '\r' | sed -E 's/[[:space:]]+#.*$//; s/^[[:space:]]+//; s/[[:space:]]+$//')"
               case "$entry" in '' | '#'*) continue ;; esac
-              [[ "$entry" =~ ^[A-Za-z0-9_][A-Za-z0-9_./*?@+-]*$ && "$entry" != *..* ]] || { echo "$file entries must be relative paths or globs inside the plugin directory: $entry"; exit 1; }
+              [[ "$entry" =~ ^[A-Za-z0-9_.*?][A-Za-z0-9_./*?@+-]*$ && "$entry" != *..* && "$entry" != ./* && "$entry" != *//* && "$entry" != */./* && "$entry" != */ && "$entry" != . ]] || { echo "$file entries must be relative paths or globs inside the plugin directory: $entry"; exit 1; }
               # The entry was validated as a relative glob; expansion is intended.
               # shellcheck disable=SC2206
               matches=($entry)
               if [[ "$entry" == *[*?]* ]]; then
-                [ "${#matches[@]}" -eq 0 ] || printf '%s\n' "${matches[@]}" >> "$list"
+                # Keep regular files only; this also drops directories and symlinks.
+                for match in "${matches[@]}"; do
+                  if [ -f "$match" ] && [ ! -L "$match" ]; then
+                    printf '%s\n' "$match" >> "$list"
+                  fi
+                done
               else
                 printf '%s\n' "$entry" >> "$list"
               fi

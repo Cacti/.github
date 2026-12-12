@@ -83,10 +83,10 @@ setup.php  # trailing comments are allowed
 ```
 
 - Blank lines and `#` comments are ignored.
-- Globs (`*`, `?`, `**`) are expanded against the plugin checkout; a glob that matches nothing adds nothing.
-- Entries must be relative and must not contain `..`; any other entry, such as an absolute path or one with spaces or shell characters, fails the job. Entries are matched against file names only and are never executed. The file must not be a symbolic link.
+- Globs (`*`, `?`, `**`) are expanded against the plugin checkout and keep regular files only; a glob that matches nothing adds nothing.
+- Entries must be clean relative paths: no `..`, no leading `./`, no `//`, `/./` or trailing `/`. Any other entry, such as an absolute path or one with spaces or shell characters, fails the job. Entries are matched against file names only and are never executed. Neither the file nor `.github` may be a symbolic link.
 - The entries are merged with the `coverage_unmeasured` input, which keeps working unchanged.
-- The file is read from the pull request's own checkout, so changing it needs the same review as changing the caller workflow.
+- The file is read from the pull request's own checkout, so changing it needs the same review as changing the caller workflow; a `CODEOWNERS` entry for it is advisable.
 
 ## Caller example
 

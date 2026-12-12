@@ -110,6 +110,7 @@ unmeasured_run() {
 	dir=$(mktemp -d)
 	mkdir -p "$dir/plugin/.github" "$dir/plugin/lib" "$dir/tmp"
 	touch "$dir/plugin/a.php" "$dir/plugin/lib/x.php" "$dir/plugin/lib/y.php"
+	ln -s a.php "$dir/plugin/lib/link.php"
 	[ "$2" = - ] || printf '%s' "$2" > "$dir/plugin/.github/coverage-unmeasured.txt"
 	out=$(cd "$dir/plugin" && env -i PATH="$PATH" RUNNER_TEMP="$dir/tmp" COVERAGE_UNMEASURED="$1" \
 		bash -e -c "$unmeasured_script" 2>&1) || status=$?
@@ -142,6 +143,8 @@ expect_list $'a.php\nb.php' '' $'# comment\n  a.php  \r\nb.php # trailing\n\n'
 expect_list $'a.php\nb.php' $'b.php\n' $'a.php\nb.php'
 expect_list $'a.php\nlib/x.php\nlib/y.php' '' $'a.php\nlib/*.php'
 expect_list a.php '' $'a.php\nmissing/*.php'
+expect_list $'a.php\nlib/x.php\nlib/y.php' '' $'*.php\nlib/**'
+expect_list $'.github/coverage-unmeasured.txt' '' '.github/*.txt'
 expect_list 'last.php' '' 'last.php'
 expect_reject '' '/etc/passwd'
 expect_reject '' '../other/x.php'
@@ -151,6 +154,11 @@ expect_reject '' 'a.php; id'
 expect_reject '' '$(id).php'
 expect_reject '' '-rf'
 expect_reject '' 'a b.php'
+expect_reject '' './a.php'
+expect_reject '' 'lib//x.php'
+expect_reject '' 'lib/./x.php'
+expect_reject '' 'lib/'
+expect_reject '' '.'
 
 if [ "$failures" -gt 0 ]; then
 	echo "$failures check(s) failed"
