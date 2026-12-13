@@ -32,8 +32,13 @@ BASE = "You review pull requests.\n\nDecision first.\n"
 # Core functions the section names; checked against a Cacti clone when
 # CACTI_CORE_DIR is set, at CACTI_CORE_REF (default HEAD).
 CORE_HELPERS = (
-    "api_plugin_register_hook", "api_plugin_register_realm", "api_user_realm_auth", "is_realm_allowed",
-    "db_execute_prepared", "db_qstr", "cacti_escapeshellarg",
+    "api_plugin_register_hook",
+    "api_plugin_register_realm",
+    "api_user_realm_auth",
+    "is_realm_allowed",
+    "db_execute_prepared",
+    "db_qstr",
+    "cacti_escapeshellarg",
 )
 
 
@@ -53,9 +58,12 @@ class ComposeTest(unittest.TestCase):
         self.assertTrue(text.endswith(SECTION))
 
     def test_auto_skips_other_repositories(self):
-        for setup in (None, "<?php\nfunction plugin_thold_uninstall() {}\n",
-                      "<?php\n// function plugin_x_install() is documented elsewhere\n",
-                      "<?php\n$f = 'plugin_x_install';\n"):
+        for setup in (
+            None,
+            "<?php\nfunction plugin_thold_uninstall() {}\n",
+            "<?php\n// function plugin_x_install() is documented elsewhere\n",
+            "<?php\n$f = 'plugin_x_install';\n",
+        ):
             with self.subTest(setup=setup):
                 self.assertEqual(compose_prompt.compose(BASE, "auto", self.repo_with(setup)), (BASE, False))
 
@@ -76,8 +84,11 @@ class ComposeTest(unittest.TestCase):
         prompts = Path(repo, "prompts")
         prompts.mkdir()
         Path(prompts, "security-review.md").write_text(BASE, encoding="utf-8")
-        with mock.patch.object(compose_prompt, "BASE_PROMPT", prompts / "security-review.md"), \
-                redirect_stdout(io.StringIO()) as out, redirect_stderr(io.StringIO()) as err:
+        with (
+            mock.patch.object(compose_prompt, "BASE_PROMPT", prompts / "security-review.md"),
+            redirect_stdout(io.StringIO()) as out,
+            redirect_stderr(io.StringIO()) as err,
+        ):
             cwd = os.getcwd()
             os.chdir(repo)
             try:
@@ -95,16 +106,30 @@ class ComposeTest(unittest.TestCase):
 
 class SectionTest(unittest.TestCase):
     def test_covers_each_family(self):
-        for phrase in ("api_plugin_register_hook()", "api_plugin_register_realm()", "plugin_<name>_upgrade()",
-                       "poller_bottom", "include('./include/auth.php')", "CSRF"):
+        for phrase in (
+            "api_plugin_register_hook()",
+            "api_plugin_register_realm()",
+            "plugin_<name>_upgrade()",
+            "poller_bottom",
+            "include('./include/auth.php')",
+            "CSRF",
+        ):
             self.assertIn(phrase, SECTION)
         self.assertEqual(len(re.findall(r"^\d+\. \*\*", SECTION, re.M)), 5)
 
     def test_names_families_without_exploit_detail(self):
         self.assertIn("Never include exploit steps", SECTION)
         self.assertNotIn("```", SECTION)
-        for pattern in (r"(?i)\bor\s+1\s*=\s*1", r"(?i)<script", r"(?i)union\s+select", r"\$\(", r"(?i)\bcurl\b",
-                        r"(?i)\bpoc\b", r";\s*(id|whoami|cat)\b", r"(?i)ghsa-"):
+        for pattern in (
+            r"(?i)\bor\s+1\s*=\s*1",
+            r"(?i)<script",
+            r"(?i)union\s+select",
+            r"\$\(",
+            r"(?i)\bcurl\b",
+            r"(?i)\bpoc\b",
+            r";\s*(id|whoami|cat)\b",
+            r"(?i)ghsa-",
+        ):
             self.assertIsNone(re.search(pattern, SECTION), pattern)
 
     @unittest.skipUnless(os.environ.get("CACTI_CORE_DIR"), "set CACTI_CORE_DIR to a Cacti clone to check helper names")
@@ -114,8 +139,10 @@ class SectionTest(unittest.TestCase):
         revision = os.environ.get("CACTI_CORE_REF", "HEAD")
         for name in CORE_HELPERS:
             self.assertIn(name + "(", SECTION)
-            found = subprocess.run(["git", "-C", core, "grep", "-q", "-E", rf"function {name}\s*\(", revision,
-                                    "--", "lib", "include"], check=False)
+            found = subprocess.run(
+                ["git", "-C", core, "grep", "-q", "-E", rf"function {name}\s*\(", revision, "--", "lib", "include"],
+                check=False,
+            )
             self.assertEqual(found.returncode, 0, f"{name} at {revision}")
 
 
