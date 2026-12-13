@@ -1,0 +1,141 @@
+# +-------------------------------------------------------------------------+
+# | Copyright (C) 2004-2026 The Cacti Group                                 |
+# |                                                                         |
+# | This program is free software; you can redistribute it and/or           |
+# | modify it under the terms of the GNU General Public License             |
+# | as published by the Free Software Foundation; either version 2          |
+# | of the License, or (at your option) any later version.                  |
+# +-------------------------------------------------------------------------+
+
+# AI security review of a pull request, ported from Cacti core's
+# security-review workflow: one comment that starts with a DECISION line, and
+# a failed job when the decision is BLOCK PR. See docs/ai-security-review.md.
+#
+# Call it from a pull_request workflow. Pull requests from forks get no
+# secrets there, so they are skipped; without ANTHROPIC_API_KEY the job
+# reports that it skipped and passes. The pull request head is read only as
+# Git objects: nothing from it is checked out or run.
+
+name: Reusable AI Security Review
+
+on:
+  workflow_call:
+    inputs:
+      # No default: a branch would let the scripts change under a caller that
+      # pinned this workflow.
+      workflow_ref:
+        description: 'Full Cacti/.github commit SHA to load the scripts and prompt from; the same commit as the uses: pin'
+        type: string
+        required: true
+      model:
+        description: 'Model ID; empty for the default'
+        type: string
+        required: false
+        default: ''
+      hotspots:
+        description: 'Whitespace-separated repository files whose first lines the review always sees'
+        type: string
+        required: false
+        default: ''
+    secrets:
+      ANTHROPIC_API_KEY:
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  security-review:
+    name: AI security review
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.draft == false &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      pull-requests: read
+      issues: write   # the review is posted through the issue comments endpoint
+    concurrency:
+      group: ai-security-review-${{ github.repository }}-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
+    env:
+      HAS_KEY: ${{ secrets.ANTHROPIC_API_KEY != '' }}
+
+    steps:
+      - name: Validate inputs
+        env:
+          WORKFLOW_REF: ${{ inputs.workflow_ref }}
+          MODEL: ${{ inputs.model }}
+          HOTSPOTS: ${{ inputs.hotspots }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          [[ "$WORKFLOW_REF" =~ ^[0-9a-f]{40}$ ]] || { echo "workflow_ref must be a full commit SHA"; exit 1; }
+          [[ -z "$MODEL" || "$MODEL" =~ ^[a-z0-9][a-z0-9.-]*$ ]] || { echo "model must be a model ID"; exit 1; }
+          for name in $HOTSPOTS; do
+            [[ "$name" =~ ^[A-Za-z0-9_][A-Za-z0-9_./-]*$ && "$name" != *..* ]] || { echo "hotspots must be relative paths inside the repository"; exit 1; }
+          done
+          [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ && "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "missing pull request commits"; exit 1; }
+
+      - name: Report a missing key
+        if: env.HAS_KEY != 'true'
+        run: |
+          set -euo pipefail
+          echo '::notice::AI security review skipped: ANTHROPIC_API_KEY is not set.'
+          printf '## Security review did not run\n\nANTHROPIC_API_KEY is not set.\n' >> "$GITHUB_STEP_SUMMARY"
+
+      # The base revision supplies the hotspot files.
+      - name: Checkout the base revision
+        if: env.HAS_KEY == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: repo
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Checkout the shared scripts
+        if: env.HAS_KEY == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: Cacti/.github
+          ref: ${{ inputs.workflow_ref }}
+          persist-credentials: false
+          path: shared
+          sparse-checkout: |
+            scripts
+            prompts
+
+      # Fetch objects only. No head checkout, submodules, dependencies,
+      # textconv, external diff drivers or scripts from the pull request.
+      - name: Collect the pull request data
+        if: env.HAS_KEY == 'true'
+        working-directory: repo
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          SECURITY_REVIEW_HOTSPOTS: ${{ inputs.hotspots }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # Read-only authentication is scoped to this command.
+          auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" \
+            fetch --no-recurse-submodules --no-tags origin "$PR_HEAD_SHA"
+          unset auth GH_TOKEN
+          python3 -I ../shared/scripts/collect_security_review.py
+
+      - name: Run the security review
+        if: env.HAS_KEY == 'true'
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_PR_NUMBER: ${{ github.event.pull_request.number }}
+          SECURITY_REVIEW_MODEL: ${{ inputs.model }}
+          SECURITY_PROMPT_FILE: shared/prompts/security-review.md
+          REVIEW_WORKFLOW: .github/workflows/ai-security-review.yml
+          REVIEW_WORKFLOW_URL: https://github.com/Cacti/.github/blob/${{ inputs.workflow_ref }}/.github/workflows/ai-security-review.yml
+        run: python3 -I shared/scripts/security_review.py

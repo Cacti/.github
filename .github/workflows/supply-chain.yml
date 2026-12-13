@@ -168,13 +168,15 @@ jobs:
           while IFS= read -r -d '' lock; do
             args+=(--lockfile "/src/$lock")
           done < "$RUNNER_TEMP/osv-locks"
+          # The Markdown report goes to the log and to the job summary.
+          echo '### OSV-Scanner' >> "$GITHUB_STEP_SUMMARY"
           status=0
           docker run --rm -v "$PWD:/src:ro" -w /src \
             ghcr.io/google/osv-scanner:v2.7.1@sha256:a70ffffc2bfd33482953e5d6b64c6fcdb30239717a07b0f0d3ab2859ce3e4cde \
-            scan source "${args[@]}" || status=$?
+            scan source --format markdown "${args[@]}" | tee -a "$GITHUB_STEP_SUMMARY" || status=$?
           # 128 means none of the lockfiles listed any packages.
           if [ "$status" = 128 ]; then
-            echo "OSV-Scanner found no packages in the lockfiles"
+            echo "OSV-Scanner found no packages in the lockfiles" | tee -a "$GITHUB_STEP_SUMMARY"
             status=0
           fi
           exit "$status"

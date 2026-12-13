@@ -21,7 +21,8 @@ The job:
 3. Installs gettext, and msgcheck, polib and pyenchant at exact versions with
    pip hash checking.
 4. Finds the `.po` files and the template changed since `base_ref`, the pull
-   request base, or the commit before a push.
+   request base, or the commit before a push. The list is NUL-delimited, so a
+   file name with spaces reaches each tool as one argument.
 5. For changed catalogs, runs `msgfmt -c`, msgcheck and `audit_po.py` on the
    changed entries (`run_po_audit`). For a changed template, runs
    `audit_pot.py` (`run_pot_audit`).
@@ -80,4 +81,7 @@ jobs:
 
 `tests/i18n-validation.sh` checks that `tools_ref` is required and has no
 default, that the scripts are checked out at `tools_ref`, and runs the
-"Validate inputs" step against accepted and rejected inputs.
+"Validate inputs" step against accepted and rejected inputs. It also runs the
+step that lists the changed files, and the `msgfmt` step, in a scratch
+repository with a catalog named `pt BR.po`, to check that the name reaches
+`msgfmt` and `audit_po.py` as one argument.

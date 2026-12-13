@@ -7,7 +7,8 @@
 # | of the License, or (at your option) any later version.                  |
 # +-------------------------------------------------------------------------+
 
-# Lints the shared workflows and actions and runs the tests/*.sh checks.
+# Lint workflows and actions with actionlint and zizmor, shell scripts with
+# ShellCheck, and Python with Ruff and Pyright. Run the tests/*.sh checks.
 
 name: Workflow Checks
 
@@ -26,7 +27,7 @@ concurrency:
 
 jobs:
   checks:
-    name: actionlint, zizmor and workflow tests
+    name: actionlint, zizmor, ShellCheck and workflow tests
     runs-on: ubuntu-24.04
     timeout-minutes: 10
 
@@ -35,6 +36,9 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # tests/action-pins.sh checks that the internal action pins are
+          # commits on the base branch (origin/main or the PR's base).
+          fetch-depth: 0
 
       - name: Run actionlint
         run: |
@@ -47,6 +51,18 @@ jobs:
             ghcr.io/zizmorcore/zizmor:1.33.1@sha256:ecd3ffe6158de1322e05a044ed43749bee12b1dccb7e1a7859bc6ac4b2a1c516 \
             --offline .github/workflows actions
 
+      # actionlint already runs ShellCheck on the run: blocks; this covers the
+      # standalone scripts.
+      - name: Run ShellCheck
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          scripts=(tests/*.sh scripts/*.sh)
+          [ "${#scripts[@]}" -gt 0 ] || { echo "No shell scripts to check"; exit 0; }
+          docker run --rm --network none -v "$PWD:/repo:ro" -w /repo \
+            koalaman/shellcheck:v0.12.0@sha256:58f379f5dc85dd049c9795f66706745f7cf9c8638f5149f4a5b87c0d42de4149 \
+            "${scripts[@]}"
+
       - name: Run the workflow tests
         run: |
           set -euo pipefail
@@ -56,3 +72,37 @@ jobs:
             bash "$test"
             echo "::endgroup::"
           done
+
+  python:
+    name: Ruff and Pyright
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+
+      # Both tools are installed from hash-locked files: Ruff from
+      # .github/requirements-ci.txt and Pyright from .github/pyright.
+      - name: Install Ruff and Pyright
+        run: |
+          set -euo pipefail
+          python3 -m pip install --only-binary=:all: --require-hashes --disable-pip-version-check -r .github/requirements-ci.txt
+          npm ci --prefix .github/pyright --ignore-scripts --no-audit --no-fund
+
+      # Scope and rules live in ruff.toml and pyrightconfig.json.
+      - name: Run Ruff
+        run: |
+          set -euo pipefail
+          python3 -m ruff check
+          python3 -m ruff format --check
+
+      - name: Run Pyright
+        run: .github/pyright/node_modules/.bin/pyright
