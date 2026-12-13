@@ -35,6 +35,7 @@ validate() {
 		PLUGIN_DIR=cycle CACTI_REF=1.2.x PHP_VERSION=8.4 E2E_PREFIX= COVERAGE_THRESHOLD=100 \
 		TOOLS_REF=$sha EXTRA_PHP_EXTENSIONS= EXTRA_APT_PACKAGES= REQUIRED_PLUGINS= \
 		CORE_DEV_TOOLS='lint php-cs-fixer phpstan' POLLER_WAIT_SECONDS=0 LOG_EXCLUDE_PATTERN= EXTRA_COVERAGE= \
+		COVERAGE_DRIVER=xdebug EVENT_NAME=push GITHUB_WORKSPACE=/w \
 		"$@" bash -e -c "$script" 2>&1) || status=$?
 	printf '%s\n%s' "$status" "$out"
 }
@@ -159,6 +160,77 @@ expect_reject '' 'lib//x.php'
 expect_reject '' 'lib/./x.php'
 expect_reject '' 'lib/'
 expect_reject '' '.'
+
+# The fast checks run in their own job on the same PHP matrix, before the
+# integration job, and the integration job no longer repeats them.
+# shellcheck disable=SC2016
+[ "$(yq '.jobs.fast-checks.strategy.matrix.php' "$workflow")" = '${{ fromJSON(inputs.php_versions) }}' ] || fail 'fast-checks does not use the php_versions matrix'
+[ "$(yq '.jobs.fast-checks | has("services") or has("container")' "$workflow")" = false ] || fail 'fast-checks has a service or container'
+[ "$(yq '.jobs.fast-checks.timeout-minutes' "$workflow")" != null ] || fail 'fast-checks has no timeout'
+[ "$(yq '.jobs.plugin-tests.needs' "$workflow")" = fast-checks ] || fail 'plugin-tests does not need fast-checks'
+# A job skipped after a failed need counts as passed for a required check,
+# so the integration job must run and fail instead of being skipped.
+# shellcheck disable=SC2016
+[ "$(yq '.jobs.plugin-tests.if' "$workflow")" = '${{ !cancelled() }}' ] || fail 'plugin-tests is skipped, not failed, when fast-checks fails'
+[ "$(yq '.jobs.plugin-tests.steps[0].if' "$workflow")" = "needs.fast-checks.result != 'success'" ] || fail 'plugin-tests does not stop first when fast-checks failed'
+for step in "Check the plugin's PHP syntax" "Check the plugin's own core stubs"; do
+	[ "$(yq "[.jobs.fast-checks.steps[] | select(.name == \"$step\")] | length" "$workflow")" = 1 ] || fail "fast-checks lacks: $step"
+	[ "$(yq "[.jobs.plugin-tests.steps[] | select(.name == \"$step\")] | length" "$workflow")" = 0 ] || fail "plugin-tests still runs: $step"
+done
+# shellcheck disable=SC2016
+[ "$(yq '.jobs.fast-checks.steps[] | select(.with.path == "ci-tools") | .with.ref' "$workflow")" = '${{ inputs.tools_ref }}' ] || fail 'fast-checks ci-tools is not checked out at tools_ref'
+[ "$(yq '[.jobs.*.steps[] | select(has("uses")) | select(.uses == "actions/checkout*") | select(.with.persist-credentials != false)] | length' "$workflow")" = 0 ] || fail 'a checkout keeps credentials'
+grep -q 'sudo -u www-data env PHP_CLI_SERVER_WORKERS=4 nohup php -S ' <(yq '.jobs.plugin-tests.steps[] | select(.name == "Serve Cacti for the end-to-end tests") | .run' "$workflow") || fail 'the end-to-end server does not set PHP_CLI_SERVER_WORKERS'
+
+# The guard must really stop the job, and the setup step must use the
+# driver and ini values that "Validate inputs" chose.
+stop=$(yq '.jobs.plugin-tests.steps[0]' "$workflow")
+grep -q 'exit 1' <<< "$(yq '.run' <<< "$stop")" || fail 'the stop step does not exit 1'
+[ "$(yq 'has("continue-on-error")' <<< "$stop")" = false ] || fail 'the stop step may continue on error'
+setup=$(yq '.jobs.plugin-tests.steps[] | select(.uses == "Cacti/.github/actions/setup-php-composer@*")' "$workflow")
+# shellcheck disable=SC2016
+[ "$(yq '.with.coverage' <<< "$setup")" = '${{ steps.inputs.outputs.coverage-driver }}' ] || fail 'setup-php-composer ignores the chosen coverage driver'
+# shellcheck disable=SC2016
+[ "$(yq '.with.ini-values' <<< "$setup")" = '${{ steps.inputs.outputs.ini-values }}' ] || fail 'setup-php-composer ignores the chosen ini values'
+[ "$(yq '.jobs.fast-checks.steps[0].name' "$workflow")" = 'Validate inputs' ] || fail 'fast-checks does not validate its inputs first'
+# shellcheck disable=SC2016
+[ "$(yq ".jobs.fast-checks.steps[] | select(.name == \"Check the plugin's PHP syntax\") | .run" "$workflow")" = $'set -euo pipefail\nfind . -path ./vendor -prune -o -type f -name \'*.php\' -print0 | xargs -0 -r -n1 php -l' ] || fail 'the PHP syntax check changed'
+# shellcheck disable=SC2016
+grep -q 'cacti-stubs.php" check "$CACTI_DIR" "${files\[@\]}"' <<< "$(yq ".jobs.fast-checks.steps[] | select(.name == \"Check the plugin's own core stubs\") | .run" "$workflow")" || fail 'the core stub check changed'
+
+fast_script=$(yq '.jobs.fast-checks.steps[] | select(.name == "Validate inputs") | .run' "$workflow")
+fast() {
+	env -i PATH="$PATH" GITHUB_OUTPUT=/dev/null PLUGIN_DIR=cycle CACTI_REF=1.2.x PHP_VERSION=8.4 TOOLS_REF=$sha \
+		EXTRA_PHP_EXTENSIONS= "$@" bash -e -c "$fast_script" > /dev/null 2>&1
+}
+fast || fail 'fast-checks rejected the defaults'
+fast EXTRA_PHP_EXTENSIONS='sockets, pcntl' || fail 'fast-checks rejected extra extensions'
+for bad in PLUGIN_DIR=../x CACTI_REF=a..b PHP_VERSION=latest TOOLS_REF=main 'EXTRA_PHP_EXTENSIONS=a;b'; do
+	! fast "$bad" || fail "fast-checks accepted $bad"
+done
+
+# coverage_driver: auto keeps Xdebug where the gate reads the report, and pcov
+# gets a pcov.directory that covers the plugin.
+[ "$(yq '.on.workflow_call.inputs.coverage_driver.default' "$workflow")" = xdebug ] || fail 'coverage_driver does not default to xdebug'
+# Usage: driver_output NAME=value...; prints the step's coverage-driver and ini-values outputs.
+driver_output() {
+	local out
+	out=$(mktemp)
+	validate GITHUB_OUTPUT="$out" "$@" > /dev/null
+	grep -E '^(coverage-driver|ini-values)=' "$out" | tr '\n' '|'
+	rm -f "$out"
+}
+base_ini='post_max_size=256M, max_execution_time=60, date.timezone=America/New_York'
+[ "$(driver_output)" = "coverage-driver=xdebug|ini-values=$base_ini|" ] || fail "default driver: $(driver_output)"
+[ "$(driver_output COVERAGE_DRIVER=pcov)" = "coverage-driver=pcov|ini-values=$base_ini, pcov.directory=/w/cacti/plugins/cycle|" ] || fail "pcov driver: $(driver_output COVERAGE_DRIVER=pcov)"
+[ "$(driver_output COVERAGE_DRIVER=auto EVENT_NAME=pull_request)" = "coverage-driver=xdebug|ini-values=$base_ini|" ] || fail 'auto on a gated pull request is not xdebug'
+[[ "$(driver_output COVERAGE_DRIVER=auto EVENT_NAME=pull_request COVERAGE_THRESHOLD=0)" == coverage-driver=pcov* ]] || fail 'auto with threshold 0 is not pcov'
+[[ "$(driver_output COVERAGE_DRIVER=auto EVENT_NAME=push)" == coverage-driver=pcov* ]] || fail 'auto on a push is not pcov'
+accept COVERAGE_DRIVER=pcov
+accept COVERAGE_DRIVER=auto
+reject 'coverage_driver must be' COVERAGE_DRIVER=none
+reject 'coverage_driver must be' COVERAGE_DRIVER='xdebug,pcov'
+reject 'coverage_driver must be' COVERAGE_DRIVER=
 
 if [ "$failures" -gt 0 ]; then
 	echo "$failures check(s) failed"

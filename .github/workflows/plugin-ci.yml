@@ -72,6 +72,11 @@ on:
         type: string
         required: false
         default: ''
+      coverage_driver:
+        description: 'PHP coverage driver for the tests: xdebug, pcov, or auto (xdebug when the pull request coverage gate runs, pcov otherwise)'
+        type: string
+        required: false
+        default: 'xdebug'
       e2e_prefix:
         description: 'Also export the CACTI_E2E_* variables as <prefix>_E2E_*, for example MAINT'
         type: string
@@ -137,8 +142,98 @@ permissions:
   contents: read
 
 jobs:
+  # The checks that need no database or installed Cacti run first, on every
+  # PHP version of the matrix, so a syntax error fails in a minute instead of
+  # after the full install.
+  fast-checks:
+    name: Fast checks PHP ${{ matrix.php }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+
+    strategy:
+      fail-fast: false
+      matrix:
+        php: ${{ fromJSON(inputs.php_versions) }}
+
+    env:
+      PLUGIN_DIR: ${{ inputs.plugin_dir }}
+      CACTI_DIR: ${{ github.workspace }}/cacti
+
+    steps:
+      - name: Validate inputs
+        id: inputs
+        env:
+          CACTI_REF: ${{ inputs.cacti_ref }}
+          PHP_VERSION: ${{ matrix.php }}
+          TOOLS_REF: ${{ inputs.tools_ref }}
+          EXTRA_PHP_EXTENSIONS: ${{ inputs.extra_php_extensions }}
+        run: |
+          set -euo pipefail
+          [[ "$PLUGIN_DIR" =~ ^[A-Za-z0-9_-]+$ ]] || { echo "plugin_dir must be a plain directory name"; exit 1; }
+          [[ "$CACTI_REF" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ && "$CACTI_REF" != *..* ]] || { echo "cacti_ref must be a branch, tag or commit"; exit 1; }
+          [[ "$PHP_VERSION" =~ ^[0-9]+\.[0-9]+$ ]] || { echo "php_versions entries must look like 8.4"; exit 1; }
+          [[ "$TOOLS_REF" =~ ^[0-9a-f]{40}$ ]] || { echo "tools_ref must be a full commit SHA"; exit 1; }
+          [[ "$EXTRA_PHP_EXTENSIONS" =~ ^([a-z0-9_]+(,[[:blank:]]*[a-z0-9_]+)*)?$ ]] || { echo "extra_php_extensions must be a comma-separated list of extension names"; exit 1; }
+          echo "php-extensions=intl, mysql, gd, ldap, gmp, xml, curl, json, mbstring, snmp${EXTRA_PHP_EXTENSIONS:+, $EXTRA_PHP_EXTENSIONS}" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout Cacti
+        if: inputs.stub_check_files != ''
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          repository: Cacti/cacti
+          ref: ${{ inputs.cacti_ref }}
+          path: cacti
+
+      - name: Checkout the plugin
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          path: cacti/plugins/${{ inputs.plugin_dir }}
+
+      - name: Checkout shared plugin test tooling
+        if: inputs.stub_check_files != ''
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: Cacti/cacti
+          ref: ${{ inputs.tools_ref }}
+          persist-credentials: false
+          path: ci-tools
+          sparse-checkout: |
+            tests/tools/plugin-harness
+
+      - name: Install PHP ${{ matrix.php }}
+        uses: Cacti/.github/actions/setup-php-composer@63d6e9f91e9327352881e8a9e17fd2e9e155e2c3 # main 2026-12-11
+        with:
+          php-version: ${{ matrix.php }}
+          composer-version: 2.10.3
+          extensions: ${{ steps.inputs.outputs.php-extensions }}
+          coverage: none
+          cache: 'false'
+
+      - name: Check the plugin's PHP syntax
+        working-directory: cacti/plugins/${{ inputs.plugin_dir }}
+        run: |
+          set -euo pipefail
+          find . -path ./vendor -prune -o -type f -name '*.php' -print0 | xargs -0 -r -n1 php -l
+
+      - name: Check the plugin's own core stubs
+        if: inputs.stub_check_files != ''
+        working-directory: cacti/plugins/${{ inputs.plugin_dir }}
+        env:
+          STUB_CHECK_FILES: ${{ inputs.stub_check_files }}
+        run: |
+          set -euo pipefail
+          mapfile -t files < <(printf '%s\n' "$STUB_CHECK_FILES" | sed '/^[[:space:]]*$/d')
+          php "$GITHUB_WORKSPACE/ci-tools/tests/tools/plugin-harness/cacti-stubs.php" check "$CACTI_DIR" "${files[@]}"
+
   plugin-tests:
     name: PHP ${{ matrix.php }}
+    needs: fast-checks
+    # Runs even when the fast checks failed, only to fail at once: a job that
+    # is skipped because a needed job failed counts as passed for a required
+    # status check, so a skip would let the pull request merge.
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
 
@@ -178,12 +273,22 @@ jobs:
       CACTI_E2E_DB_PASS: cactiuser
 
     steps:
+      - name: Stop when the fast checks failed
+        if: needs.fast-checks.result != 'success'
+        env:
+          RESULT: ${{ needs.fast-checks.result }}
+        run: |
+          echo "::error::The Fast checks jobs (inputs, PHP syntax, core stubs) did not pass ($RESULT); see them for the PHP version and file"
+          exit 1
+
       - name: Validate inputs
         id: inputs
         env:
           CACTI_REF: ${{ inputs.cacti_ref }}
           PHP_VERSION: ${{ matrix.php }}
           E2E_PREFIX: ${{ inputs.e2e_prefix }}
+          COVERAGE_DRIVER: ${{ inputs.coverage_driver }}
+          EVENT_NAME: ${{ github.event_name }}
           COVERAGE_THRESHOLD: ${{ inputs.coverage_threshold }}
           TOOLS_REF: ${{ inputs.tools_ref }}
           EXTRA_PHP_EXTENSIONS: ${{ inputs.extra_php_extensions }}
@@ -225,7 +330,27 @@ jobs:
             [[ -z "${glob//[[:space:]]/}" ]] && continue
             [[ "$glob" =~ ^[A-Za-z0-9_][A-Za-z0-9_./*?-]*$ && "$glob" != *..* ]] || { echo "extra_coverage entries must be relative paths or globs inside the plugin directory"; exit 1; }
           done <<< "$EXTRA_COVERAGE"
+          [[ "$COVERAGE_DRIVER" =~ ^(xdebug|pcov|auto)$ ]] || { echo "coverage_driver must be xdebug, pcov or auto"; exit 1; }
+          # auto keeps Xdebug where the changed-line gate reads the report and
+          # takes the faster pcov where nothing enforces it.
+          driver=$COVERAGE_DRIVER
+          if [ "$driver" = auto ]; then
+            if [ "$EVENT_NAME" = pull_request ] && awk -v t="$COVERAGE_THRESHOLD" 'BEGIN { exit !(t > 0) }'; then
+              driver=xdebug
+            else
+              driver=pcov
+            fi
+          fi
+          ini='post_max_size=256M, max_execution_time=60, date.timezone=America/New_York'
+          # Without pcov.directory, pcov collects only the first of src/, lib/
+          # or app/ under the working directory, which is Cacti's lib/, so
+          # the plugin would have no coverage. The gate reads plugin files only.
+          if [ "$driver" = pcov ]; then
+            ini="$ini, pcov.directory=$GITHUB_WORKSPACE/cacti/plugins/$PLUGIN_DIR"
+          fi
           {
+            echo "coverage-driver=$driver"
+            echo "ini-values=$ini"
             echo "php-extensions=intl, mysql, gd, ldap, gmp, xml, curl, json, mbstring, snmp${EXTRA_PHP_EXTENSIONS:+, $EXTRA_PHP_EXTENSIONS}"
             # Callers may run a matrix over cacti_ref, so it goes in the artifact name.
             echo "artifact-name=coverage-$PLUGIN_DIR-cacti-${CACTI_REF//[^A-Za-z0-9._-]/-}-php$PHP_VERSION"
@@ -282,8 +407,8 @@ jobs:
           php-version: ${{ matrix.php }}
           composer-version: 2.10.3
           extensions: ${{ steps.inputs.outputs.php-extensions }}
-          ini-values: post_max_size=256M, max_execution_time=60, date.timezone=America/New_York
-          coverage: xdebug
+          ini-values: ${{ steps.inputs.outputs.ini-values }}
+          coverage: ${{ steps.inputs.outputs.coverage-driver }}
           # setup-plugin-dependencies keeps its own Composer cache.
           cache: 'false'
 
@@ -365,12 +490,6 @@ jobs:
           git config --global --add safe.directory "$PWD"
           bash -euo pipefail -c "$POST_INSTALL_COMMANDS"
 
-      - name: Check the plugin's PHP syntax
-        working-directory: cacti/plugins/${{ inputs.plugin_dir }}
-        run: |
-          set -euo pipefail
-          find . -path ./vendor -prune -o -type f -name '*.php' -print0 | xargs -0 -r -n1 php -l
-
       - name: Run the plugin checks
         if: inputs.plugin_checks != ''
         working-directory: cacti/plugins/${{ inputs.plugin_dir }}
@@ -388,16 +507,6 @@ jobs:
           php ci-tools/tests/tools/plugin-harness/cacti-stubs.php generate "$CACTI_DIR" "$RUNNER_TEMP/cacti-stubs.php"
           php -l "$RUNNER_TEMP/cacti-stubs.php"
           echo "CACTI_STUBS=$RUNNER_TEMP/cacti-stubs.php" >> "$GITHUB_ENV"
-
-      - name: Check the plugin's own core stubs
-        if: inputs.stub_check_files != ''
-        working-directory: cacti/plugins/${{ inputs.plugin_dir }}
-        env:
-          STUB_CHECK_FILES: ${{ inputs.stub_check_files }}
-        run: |
-          set -euo pipefail
-          mapfile -t files < <(printf '%s\n' "$STUB_CHECK_FILES" | sed '/^[[:space:]]*$/d')
-          php "$GITHUB_WORKSPACE/ci-tools/tests/tools/plugin-harness/cacti-stubs.php" check "$CACTI_DIR" "${files[@]}"
 
       # The installer runs as root and leaves cacti.log owned by root, and the
       # tests write to it.
@@ -428,8 +537,10 @@ jobs:
             sudo sed -i "s#^\$url_path = .*#\$url_path = '/';#" include/config.php
           fi
           # The runner keeps the server log; the web user only writes to it.
+          # Four workers serve concurrent requests, such as a page and its
+          # Ajax calls, instead of queueing them on one process.
           # shellcheck disable=SC2024
-          sudo -u www-data nohup php -S "$CACTI_E2E_HOST" -t "$CACTI_DIR" > "$RUNNER_TEMP/cacti-web.log" 2>&1 &
+          sudo -u www-data env PHP_CLI_SERVER_WORKERS=4 nohup php -S "$CACTI_E2E_HOST" -t "$CACTI_DIR" > "$RUNNER_TEMP/cacti-web.log" 2>&1 &
 
           for _ in $(seq 1 30); do
             if curl -s -o /dev/null --max-time 2 "${CACTI_E2E_URL}index.php"; then
