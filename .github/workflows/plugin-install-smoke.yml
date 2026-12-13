@@ -1,0 +1,272 @@
+# +-------------------------------------------------------------------------+
+# | Copyright (C) 2004-2026 The Cacti Group                                 |
+# |                                                                         |
+# | This program is free software; you can redistribute it and/or           |
+# | modify it under the terms of the GNU General Public License             |
+# | as published by the Free Software Foundation; either version 2          |
+# | of the License, or (at your option) any later version.                  |
+# +-------------------------------------------------------------------------+
+
+# Installs and enables a plugin on the oldest Cacti its INFO compat admits and
+# on the latest Cacti release, both on the plugin's declared PHP floor, so a
+# compat or PHP floor that the plugin cannot meet fails end to end. Opt in by
+# calling it; see docs/plugin-install-smoke.md.
+
+name: Plugin Install Smoke Test
+
+on:
+  workflow_call:
+    inputs:
+      # No default: a branch would let the scripts change under a caller that
+      # pinned this workflow. Callers pass the commit of their uses: line.
+      workflow_ref:
+        description: 'Full Cacti/.github commit SHA to load the scripts from; use the commit of the uses: reference'
+        type: string
+        required: true
+      plugin_dir:
+        description: 'Directory name of the calling plugin under plugins/'
+        type: string
+        required: true
+      fallback_php:
+        description: 'PHP version to use when the plugin states no PHP floor'
+        type: string
+        required: false
+        default: '8.2'
+      extra_php_extensions:
+        description: 'Comma-separated PHP extensions added to the base set, for example sockets'
+        type: string
+        required: false
+        default: ''
+      required_plugins:
+        description: 'Space-separated name@ref list; each Cacti/plugin_<name> is checked out at ref and installed first'
+        type: string
+        required: false
+        default: ''
+
+permissions: {}
+
+jobs:
+  plan:
+    name: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+    env:
+      PYTHONPATH: ${{ github.workspace }}/shared
+
+    steps:
+      - name: Validate inputs
+        env:
+          WORKFLOW_REF: ${{ inputs.workflow_ref }}
+          PLUGIN_DIR: ${{ inputs.plugin_dir }}
+          FALLBACK_PHP: ${{ inputs.fallback_php }}
+          EXTRA_PHP_EXTENSIONS: ${{ inputs.extra_php_extensions }}
+          REQUIRED_PLUGINS: ${{ inputs.required_plugins }}
+        run: |
+          set -euo pipefail
+          [[ "$WORKFLOW_REF" =~ ^[0-9a-f]{40}$ ]] || { echo "workflow_ref must be a full commit SHA"; exit 1; }
+          [[ "$PLUGIN_DIR" =~ ^[A-Za-z0-9_-]+$ ]] || { echo "plugin_dir must be a plain directory name"; exit 1; }
+          [[ "$FALLBACK_PHP" =~ ^[0-9]+\.[0-9]+$ ]] || { echo "fallback_php must look like 8.2"; exit 1; }
+          [[ "$EXTRA_PHP_EXTENSIONS" =~ ^([a-z0-9_]+(,[[:blank:]]*[a-z0-9_]+)*)?$ ]] || { echo "extra_php_extensions must be a comma-separated list of extension names"; exit 1; }
+          for item in $REQUIRED_PLUGINS; do
+            [[ "$item" =~ ^[a-z][a-z0-9_]*@[A-Za-z0-9][A-Za-z0-9._/-]*$ && "$item" != *..* ]] || { echo "required_plugins entries must look like name@ref"; exit 1; }
+          done
+
+      - name: Checkout the plugin
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          path: plugin
+
+      - name: Checkout the shared scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: Cacti/.github
+          ref: ${{ inputs.workflow_ref }}
+          persist-credentials: false
+          path: shared
+          sparse-checkout: |
+            scripts
+
+      - name: Plan the Cacti versions
+        id: plan
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          FALLBACK_PHP: ${{ inputs.fallback_php }}
+        run: |
+          set -euo pipefail
+          matrix=$(python3 -P -m scripts.plugin_release matrix --plugin plugin --fallback-php "$FALLBACK_PHP")
+          echo "$matrix" | jq .
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+
+  install:
+    name: ${{ matrix.label }} on PHP ${{ matrix.php }}
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    concurrency:
+      group: plugin-install-smoke-${{ github.repository }}-${{ github.event.pull_request.number || github.ref }}-${{ matrix.label }}
+      cancel-in-progress: true
+
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.matrix) }}
+
+    services:
+      mariadb:
+        image: mariadb:11.8@sha256:6422478cb8e159f080fb1d8ccf65101e26fe51385787fde7d16c3b165a331f15
+        env:
+          MYSQL_ROOT_PASSWORD: cactiroot
+          MYSQL_DATABASE: cacti
+          MYSQL_USER: cactiuser
+          MYSQL_PASSWORD: cactiuser
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mariadb-admin ping"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=3
+
+    env:
+      PLUGIN_DIR: ${{ inputs.plugin_dir }}
+      CACTI_DIR: ${{ github.workspace }}/cacti
+
+    steps:
+      # The plan marks an entry it cannot run, such as a compat that predates
+      # the command line installer, so the floor still fails visibly.
+      - name: Check the planned version
+        env:
+          PLAN_ERROR: ${{ matrix.error }}
+          CACTI_REF: ${{ matrix.cacti_ref }}
+          PHP_VERSION: ${{ matrix.php }}
+        run: |
+          set -euo pipefail
+          if [[ -n "$PLAN_ERROR" ]]; then
+            echo "::error::$PLAN_ERROR"
+            exit 1
+          fi
+          [[ "$CACTI_REF" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ && "$CACTI_REF" != *..* ]] || { echo "unexpected Cacti ref"; exit 1; }
+          [[ "$PHP_VERSION" =~ ^[0-9]+\.[0-9]+$ ]] || { echo "unexpected PHP version"; exit 1; }
+
+      - name: Checkout Cacti
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          repository: Cacti/cacti
+          ref: ${{ matrix.cacti_ref }}
+          path: cacti
+
+      - name: Checkout the plugin
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          path: cacti/plugins/${{ inputs.plugin_dir }}
+
+      - name: Checkout the required plugins
+        if: inputs.required_plugins != ''
+        env:
+          REQUIRED_PLUGINS: ${{ inputs.required_plugins }}
+        run: |
+          set -euo pipefail
+          for item in $REQUIRED_PLUGINS; do
+            dir="$CACTI_DIR/plugins/${item%%@*}"
+            git init --quiet "$dir"
+            git -C "$dir" fetch --quiet --depth 1 "https://github.com/Cacti/plugin_${item%%@*}.git" "${item#*@}"
+            git -C "$dir" checkout --quiet --detach FETCH_HEAD
+          done
+
+      - name: Checkout the shared scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: Cacti/.github
+          ref: ${{ inputs.workflow_ref }}
+          persist-credentials: false
+          path: shared
+          sparse-checkout: |
+            scripts
+
+      - name: Install PHP ${{ matrix.php }}
+        uses: Cacti/.github/actions/setup-php-composer@63d6e9f91e9327352881e8a9e17fd2e9e155e2c3 # main 2026-12-11
+        with:
+          php-version: ${{ matrix.php }}
+          extensions: intl, mysql, gd, ldap, gmp, xml, curl, json, mbstring, snmp${{ inputs.extra_php_extensions != '' && format(', {0}', inputs.extra_php_extensions) || '' }}
+          ini-values: date.timezone=America/New_York
+          cache: 'false'
+
+      - name: Install system dependencies
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y snmp rrdtool fping
+
+      # Release tags of 1.2.x ship include/vendor; a develop checkout does not.
+      - name: Install Cacti's locked dependencies
+        working-directory: cacti
+        run: |
+          set -euo pipefail
+          if [[ -f composer.lock && ! -f include/vendor/autoload.php ]]; then
+            composer install --no-dev --no-interaction --no-progress --no-scripts
+          fi
+
+      - name: Initialize the Cacti database
+        uses: Cacti/.github/actions/setup-cacti-database@63d6e9f91e9327352881e8a9e17fd2e9e155e2c3 # main 2026-12-11
+        with:
+          cacti-directory: cacti
+
+      - name: Install Cacti
+        id: install-cacti
+        uses: Cacti/.github/actions/install-cacti@63d6e9f91e9327352881e8a9e17fd2e9e155e2c3 # main 2026-12-11
+        with:
+          cacti-directory: cacti
+
+      - name: Explain a Cacti install failure
+        if: failure() && steps.install-cacti.outcome == 'failure'
+        env:
+          CACTI_REF: ${{ matrix.cacti_ref }}
+          PHP_VERSION: ${{ matrix.php }}
+        run: |
+          echo "::error::Cacti $CACTI_REF does not install on PHP $PHP_VERSION, so the plugin's compat and PHP floor cannot both hold; raise compat or lower the PHP floor"
+          exit 1
+
+      - name: Install the required plugins
+        if: inputs.required_plugins != ''
+        env:
+          REQUIRED_PLUGINS: ${{ inputs.required_plugins }}
+        run: |
+          set -euo pipefail
+          for item in $REQUIRED_PLUGINS; do
+            sudo php shared/scripts/plugin_install_smoke.php "$CACTI_DIR" "${item%%@*}"
+          done
+
+      - name: Install and enable the plugin
+        run: sudo php shared/scripts/plugin_install_smoke.php "$CACTI_DIR" "$PLUGIN_DIR"
+
+      - name: Check the Cacti log written since installation
+        if: success() || failure()
+        env:
+          LOG_OFFSET_FILE: ${{ steps.install-cacti.outputs.log-offset-file }}
+        run: |
+          set -euo pipefail
+          if [ -z "$LOG_OFFSET_FILE" ] || [ ! -f "$LOG_OFFSET_FILE" ]; then
+            echo "Cacti was not installed; nothing to check"
+            exit 0
+          fi
+          offset=$(cat "$LOG_OFFSET_FILE")
+          window="$RUNNER_TEMP/cacti-log-window"
+          sudo tail -c "+$((offset + 1))" "$CACTI_DIR/log/cacti.log" | tee "$window"
+          status=0
+          grep -E -- 'FATAL:|PHP (Fatal|Parse) error' "$window" || status=$?
+          if [ "$status" -eq 0 ]; then
+            echo "The Cacti log has fatal errors since the plugin was installed"
+            exit 1
+          elif [ "$status" -gt 1 ]; then
+            echo "Unable to search the Cacti log"
+            exit 1
+          fi

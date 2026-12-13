@@ -1,0 +1,8 @@
+{
+    "name": "cacti/plugin_reportit",
+    "description": "Reporting tool for Cacti",
+    "license": "GPL-2.0-or-later",
+    "require": {
+        "php": ">=8.3"
+    }
+}
