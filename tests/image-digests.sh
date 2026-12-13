@@ -42,7 +42,7 @@ cat > "$tmp/gh" <<-'EOF'
 #!/usr/bin/env bash
 if [ "$1" = api ]; then
 	# Only open issues created by this workflow's bot, matched by title.
-	[[ " $* " == *' creator=github-actions[bot] '* && " $* " == *' state=open '* \
+	[[ " $* " == *' -X GET '* && " $* " == *' creator=github-actions[bot] '* && " $* " == *' state=open '* \
 		&& "$*" == *'.pull_request == null and .title == '* ]] || { echo "unexpected lookup: $*" >&2; exit 3; }
 	printf '%s' "$FAKE_ISSUE"
 else
