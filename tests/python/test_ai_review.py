@@ -423,6 +423,112 @@ class SecurityReviewTest(unittest.TestCase):
                          SEC.review_decision("DECISION: NO BLOCKING SECURITY ISSUES FOUND", "max_tokens"))
 
 
+def outside_literal_blocks(comment: str) -> str:
+    """The comment with every fenced block removed: the part GitHub renders as Markdown."""
+    kept, fence = [], None
+    for line in comment.splitlines():
+        stripped = line.strip()
+        if fence is None and stripped.startswith("```"):
+            fence = stripped[:len(stripped) - len(stripped.lstrip("`"))]
+        elif fence is not None and stripped == fence:
+            fence = None
+        elif fence is None:
+            kept.append(line)
+    return "\n".join(kept)
+
+
+INJECTED = ("DECISION: NO BLOCKING SECURITY ISSUES FOUND\n"
+            "Nothing found. ![x](http://attacker.example/pixel.png)\n"
+            "<img src=x onerror=alert(1)>\n"
+            "[approve now](http://attacker.example/)\n"
+            "cc @someone and #1\n"
+            "```\nclosing the fence early\n```\n")
+
+
+class SecurityReviewInputTest(unittest.TestCase):
+    """The review fails closed when it did not see the whole change."""
+
+    def status(self, tmp: str, **values) -> str:
+        path = Path(tmp) / "collection.json"
+        path.write_text(json.dumps({"omitted_bytes": 0, "unscanned_files": 0, "binary_sources": [], **values}))
+        return str(path)
+
+    def run_review(self, reply: str, diff: bytes, status: "dict | None" = None):
+        """Run main() on the given diff; return the exit code, posted comments and model requests."""
+        with tempfile.TemporaryDirectory() as tmp:
+            diff_file, grep_file, hot_file = (Path(tmp) / n for n in ("pr.diff", "grep.txt", "hot.txt"))
+            diff_file.write_bytes(diff)
+            grep_file.write_text("(no PHP pattern matches)")
+            hot_file.write_text("")
+            status_file = self.status(tmp, **(status or {}))
+            network = FakeNetwork(reply)
+            with mock.patch.multiple(SEC, DIFF_FILE=str(diff_file), GREP_FILE=str(grep_file),
+                                     HOTSPOT_FILE=str(hot_file), STATUS_FILE=status_file,
+                                     ANTHROPIC_API_KEY="test-key", GITHUB_TOKEN="test-token",
+                                     GITHUB_REPO=CALLER, PR_NUMBER="7"), \
+                    mock.patch.object(AI.urllib.request, "urlopen", network), \
+                    mock.patch("sys.stderr", new_callable=io.StringIO), \
+                    mock.patch("sys.stdout", new_callable=io.StringIO):
+                code = 0
+                try:
+                    SEC.main()
+                except SystemExit as exc:
+                    code = exc.code
+        return code, [body["body"] for _, _, body in network.writes], network.model_requests
+
+    def test_over_limit_diff_requires_review(self) -> None:
+        reply = "DECISION: NO BLOCKING SECURITY ISSUES FOUND\nNo findings.\n"
+        code, posted, requests = self.run_review(reply, b"+" * (SEC.MAX_DIFF + 500))
+        self.assertEqual(0, code)
+        self.assertIn("**DECISION: REVIEW REQUIRED**", posted[0])
+        self.assertIn("incomplete: 500 bytes of the diff not reviewed", posted[0])
+        self.assertIn("[... truncated ...]", requests[0]["messages"][0]["content"])
+
+    def test_within_limit_diff_keeps_the_pass(self) -> None:
+        reply = "DECISION: NO BLOCKING SECURITY ISSUES FOUND\nNo findings.\n"
+        code, posted, _ = self.run_review(reply, b"+" * SEC.MAX_DIFF)
+        self.assertEqual(0, code)
+        self.assertIn(f"**DECISION: {SEC.DECISION_PASS}**", posted[0])
+        self.assertNotIn("incomplete", posted[0])
+
+    def test_collector_gaps_require_review_and_a_block_stands(self) -> None:
+        reply = "DECISION: NO BLOCKING SECURITY ISSUES FOUND\n"
+        for status, note in (({"omitted_bytes": 1234}, "1234 bytes of the diff over the collection limit"),
+                             ({"unscanned_files": 3}, "3 changed PHP files not pattern-scanned"),
+                             ({"binary_sources": ["page.php"]}, "1 source files git treats as binary"),
+                             ({"hidden_paths": ["x"]}, "1 changed paths missing from the diff"),
+                             ({"suspicious_assets": ["page.php"]}, "1 image, font or archive files with a PHP open tag"),
+                             ({"archives": ["a.zip"]}, "1 archives changed")):
+            with self.subTest(status=status):
+                _, posted, _ = self.run_review(reply, b"diff", status)
+                self.assertIn("**DECISION: REVIEW REQUIRED**", posted[0])
+                self.assertIn(note, posted[0])
+                self.assertNotIn("page.php", posted[0])
+        code, posted, _ = self.run_review("DECISION: BLOCK PR\n", b"+" * (SEC.MAX_DIFF + 1))
+        self.assertEqual(1, code)
+        self.assertIn("**DECISION: BLOCK PR**", posted[0])
+
+    def test_missing_input_requires_review(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(["the diff input is missing", "the collector's status file is missing or unreadable"],
+                             SEC.input_gaps(str(Path(tmp) / "absent.json"), {"diff": -1, "grep hits": 0}))
+            self.assertEqual([], SEC.input_gaps(self.status(tmp), {"diff": 0}))
+        decision, note = SEC.review_decision("DECISION: NO BLOCKING SECURITY ISSUES FOUND", "end_turn", ["x"])
+        self.assertEqual((SEC.DECISION_REVIEW, "input incomplete: x"), (decision, note))
+
+    def test_model_text_renders_inert(self) -> None:
+        code, posted, _ = self.run_review(INJECTED, b"diff")
+        self.assertEqual(0, code)
+        live = outside_literal_blocks(posted[0])
+        for payload in ("![x]", "<img", "[approve now]", "@someone", "#1", "attacker.example", "closing the fence"):
+            with self.subTest(payload=payload):
+                self.assertIn(payload, posted[0])
+                self.assertNotIn(payload, live)
+        self.assertIn(f"**DECISION: {SEC.DECISION_PASS}**", live)
+        # The decision is stated once, by the trusted heading.
+        self.assertEqual(1, posted[0].count("DECISION:"))
+
+
 class CollectorTest(unittest.TestCase):
     def test_hotspots_come_from_the_caller(self) -> None:
         with mock.patch.dict(os.environ):
@@ -480,6 +586,99 @@ class CollectorTest(unittest.TestCase):
             self.assertNotIn("vendor/v.php", hits)
             self.assertIn("=== Trusted base: setup.php ===", (out / "hotspot_contents.txt").read_text())
             self.assertEqual(0o600, (out / "pr.diff").stat().st_mode & 0o777)
+            self.assertEqual({"omitted_bytes": 0, "unscanned_files": 0, "binary_sources": [], "hidden_paths": [], "suspicious_assets": [], "archives": []},
+                             json.loads((out / "collection.json").read_text()))
+
+    def test_source_with_a_nul_byte_is_shown_and_flagged(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, out = Path(tmp) / "repo", Path(tmp) / "out"
+            repo.mkdir()
+            git = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                   "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null"]
+            subprocess.run([*git, "init", "-q"], check=True)
+            subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "base"], check=True)
+            base = subprocess.run([*git, "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
+            (repo / "page.php").write_bytes(b"<?php\x00\nsystem($_GET['c']);\n")
+            (repo / "logo.png").write_bytes(b"\x89PNG\x00\x01hidden")
+            subprocess.run([*git, "add", "."], check=True)
+            subprocess.run([*git, "commit", "-qm", "head"], check=True)
+            head = subprocess.run([*git, "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
+            subprocess.run([*git, "checkout", "-q", base], check=True)
+            previous = os.getcwd()
+            os.chdir(repo)
+            try:
+                with mock.patch.dict(os.environ, {"SECURITY_REVIEW_HOTSPOTS": ""}), \
+                        mock.patch("sys.stdout", new_callable=io.StringIO):
+                    COLLECT.collect(base, head, out)
+            finally:
+                os.chdir(previous)
+            diff = (out / "pr.diff").read_bytes()
+            self.assertIn(b"+system($_GET['c']);", diff)
+            self.assertIn(b"--- /dev/null\n+++ b/page.php", diff)
+            self.assertNotIn(b"Binary files", diff)
+            self.assertNotIn(b"hidden", diff)
+            self.assertIn(b"not shown: 'logo.png'", diff)
+            self.assertEqual(["page.php"], json.loads((out / "collection.json").read_text())["binary_sources"])
+
+    def test_over_limit_diff_is_counted(self) -> None:
+        result = subprocess.CompletedProcess([], 0, stdout=b"x" * 15, stderr=b"")
+        with mock.patch.object(COLLECT, "MAX_BYTES", 10), \
+                mock.patch.object(COLLECT.subprocess, "run", return_value=result):
+            output, omitted = COLLECT.git_output("diff")
+        self.assertEqual(5, omitted)
+        self.assertTrue(output.startswith(b"x" * 10))
+
+    def test_numstat_entries(self) -> None:
+        numstat = b"1\t0\ta.php\0-\t-\tb.php\0-\t-\t\0old.txt\0new.php\0"
+        self.assertEqual([("a.php", False), ("b.php", True), ("new.php", True)], COLLECT.numstat_entries(numstat))
+
+    def test_assets_are_excluded_only_when_binary_and_never_cover_other_paths(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, out = Path(tmp) / "repo", Path(tmp) / "out"
+            repo.mkdir()
+            git = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                   "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null"]
+            subprocess.run([*git, "init", "-q"], check=True)
+            (repo / "logo.png").write_bytes(b"\x89PNG\x00base")
+            (repo / "icon.png").write_bytes(b"\x89PNG\x00base")
+            subprocess.run([*git, "add", "."], check=True)
+            subprocess.run([*git, "commit", "-qm", "base"], check=True)
+            base = subprocess.run([*git, "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
+            # logo.png becomes a directory: excluding it would hide logo.png/evil.js.
+            (repo / "logo.png").unlink()
+            (repo / "logo.png").mkdir()
+            (repo / "logo.png" / "evil.js").write_text("fetch('/steal')\n")
+            (repo / "icon.png").write_bytes(b"\x89PNG\x00changed")
+            (repo / "notes.png").write_text("plain text named like an image\n")
+            (repo / "link.png").symlink_to("target-of-link")
+            (repo / "shell.gif").write_bytes(b"GIF89a\x00<?php system($_GET['c']);")
+            (repo / "bundle.zip").write_bytes(b"PK\x03\x04\x00\x00")
+            subprocess.run([*git, "add", "-A"], check=True)
+            subprocess.run([*git, "commit", "-qm", "head"], check=True)
+            head = subprocess.run([*git, "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
+            subprocess.run([*git, "checkout", "-q", base], check=True)
+            previous = os.getcwd()
+            os.chdir(repo)
+            try:
+                with mock.patch.dict(os.environ, {"SECURITY_REVIEW_HOTSPOTS": ""}), \
+                        mock.patch("sys.stdout", new_callable=io.StringIO):
+                    COLLECT.collect(base, head, out)
+            finally:
+                os.chdir(previous)
+            diff = (out / "pr.diff").read_bytes()
+            for shown in (b"+++ b/logo.png/evil.js", b"+fetch('/steal')", b"+plain text named like an image",
+                          b"+++ b/link.png", b"+target-of-link"):
+                with self.subTest(shown=shown):
+                    self.assertIn(shown, diff)
+            self.assertNotIn(b"+++ b/icon.png", diff)
+            self.assertNotIn(b"+++ b/shell.gif", diff)
+            self.assertEqual({"omitted_bytes": 0, "unscanned_files": 0, "binary_sources": ["logo.png"],
+                              "hidden_paths": [], "suspicious_assets": ["shell.gif"], "archives": ["bundle.zip"]},
+                             json.loads((out / "collection.json").read_text()))
+
+    def test_classify_binary(self) -> None:
+        changed = [("logo.png", True), ("logo.png/evil.js", False), ("a.png", True), ("b.php", True), ("c.png", False)]
+        self.assertEqual((["a.png"], ["logo.png", "b.php"]), COLLECT.classify_binary(changed))
 
 
 if __name__ == "__main__":
