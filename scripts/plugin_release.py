@@ -46,7 +46,8 @@ API = "https://api.github.com"
 #   git ls-remote --tags https://github.com/Cacti/cacti 'refs/tags/release/*'
 PINNED_LATEST = "1.2.31"
 PINNED_RELEASES = frozenset(
-    [f"1.0.{n}" for n in range(7)] + [f"1.1.{n}" for n in range(39)] + [f"1.2.{n}" for n in range(32)])
+    [f"1.0.{n}" for n in range(7)] + [f"1.1.{n}" for n in range(39)] + [f"1.2.{n}" for n in range(32)]
+)
 
 # The first Cacti release that runs on each PHP version. Cacti 1.2.x has no
 # composer.json, and its CACTI_PHP_VERSION_MINIMUM (include/global_constants.php)
@@ -165,9 +166,9 @@ def php_first_cacti(php):
 # Reading the plugin through git
 # ---------------------------------------------------------------------------
 
+
 def git(repo, *args, check=True):
-    result = subprocess.run(["git", "-C", repo, "-c", "core.quotePath=false", *args],
-                            capture_output=True, check=False)
+    result = subprocess.run(["git", "-C", repo, "-c", "core.quotePath=false", *args], capture_output=True, check=False)
     if check and result.returncode != 0:
         raise RuntimeError(f"git {' '.join(args)} failed: {result.stderr.decode(errors='replace').strip()}")
     return result.stdout
@@ -203,21 +204,25 @@ class GitTree:
         wanted = [p for p in paths if p in self.blobs() and p not in self._cache]
         if wanted:
             data = "\n".join(self.blobs()[p] for p in wanted).encode() + b"\n"
-            out = subprocess.run(["git", "-C", self.repo, "cat-file", "--batch"], input=data,
-                                 capture_output=True, check=True).stdout
+            out = subprocess.run(
+                ["git", "-C", self.repo, "cat-file", "--batch"], input=data, capture_output=True, check=True
+            ).stdout
             pos = 0
             for path in wanted:
                 header_end = out.index(b"\n", pos)
                 size = int(out[pos:header_end].split()[2])
-                self._cache[path] = out[header_end + 1:header_end + 1 + size].decode("utf-8", errors="replace")
+                self._cache[path] = out[header_end + 1 : header_end + 1 + size].decode("utf-8", errors="replace")
                 pos = header_end + 1 + size + 1
         return {p: self._cache[p] for p in paths if p in self._cache}
 
     def sources(self, root):
         """The plugin's own PHP and SQL files under root, as {path: text}."""
         prefix = f"{root}/" if root else ""
-        paths = [p for p in self.blobs() if p.startswith(prefix) and p.endswith(SOURCE_SUFFIXES)
-                 and not EXCLUDED_DIRS.search(p[len(prefix):])]
+        paths = [
+            p
+            for p in self.blobs()
+            if p.startswith(prefix) and p.endswith(SOURCE_SUFFIXES) and not EXCLUDED_DIRS.search(p[len(prefix) :])
+        ]
         return self.read_many(paths)
 
 
@@ -236,6 +241,7 @@ def join(root, name):
 # ---------------------------------------------------------------------------
 # INFO
 # ---------------------------------------------------------------------------
+
 
 def parse_info(text):
     """Parse an INFO file as parse_ini_file() would for the [info] section.
@@ -266,9 +272,12 @@ def parse_info(text):
 # PHP floors
 # ---------------------------------------------------------------------------
 
-_PHP = r"\bPHP\s*(\d+\.\d+)(?:\.\d+)?"
+_PHP = r"\bPHP(?:\s+version)?\s*:?\s*(\d+(?:\.\d+)?)(?:\.\d+)?"
 FLOOR_PATTERNS = (
     re.compile(_PHP + r"\s+or\s+(?:later|newer|above|higher|greater)\b", re.I),
+    re.compile(_PHP + r"\+(?![\w.])", re.I),
+    re.compile(r"\bminimum\s+PHP(?:\s+version)?\s*:?\s*(\d+\.\d+)", re.I),
+    re.compile(r"^\|\s*PHP\s*\|\s*(?:>=\s*)?(\d+\.\d+)", re.I),
     re.compile(r"\brequires?\b(?P<between>[^;]*?)" + _PHP, re.I),
     re.compile(_PHP + r"\s+as\s+the\s+minimum\b", re.I),
     re.compile(r"\bPHP\s*>=\s*(\d+\.\d+)", re.I),
@@ -276,7 +285,10 @@ FLOOR_PATTERNS = (
 )
 # A clause about the test suite or CI states what is tested, not a floor.
 FLOOR_CONTEXT_SKIP = re.compile(
-    r"\b(?:tests?|testing|CI|suite|coverage|xdebug|workflows?|matrix|lints?|experimental)\b", re.I)
+    r"\b(?:tests?|tested|testing|CI|suite|coverage|xdebug|workflows?|matrix|lints?|experimental"
+    r"|fix(?:es|ed)?|deprecat\w*|recommend\w*|added|no\s+longer|supports?)\b",
+    re.I,
+)
 # "Cacti 1.2.32 requires PHP 8.2" states core's floor, not the plugin's.
 CACTI_SUBJECT = re.compile(r"\bCacti(?:'s|’s)?(?:\s+(?:develop|own|itself|[\d.x]+))?\s*$", re.I)
 CLAUSE_BREAK = re.compile(r"[;()]|\.(?=\s|$)|:\s")
@@ -326,8 +338,10 @@ def floor_statements(text, markdown=True):
                 if not m:
                     continue
                 if "between" in pattern.groupindex:
-                    before = clause[:m.start()]
-                    if CACTI_SUBJECT.search(before) or re.search(r"\b(?:extension|library|package)\b", m.group("between"), re.I):
+                    before = clause[: m.start()]
+                    if CACTI_SUBJECT.search(before) or re.search(
+                        r"\b(?:extension|library|package)\b", m.group("between"), re.I
+                    ):
                         continue
                 version = parse_version(m.groups()[-1])
                 offset = start + m.start()
@@ -349,50 +363,68 @@ def composer_floor(text):
     return min(versions, key=vkey) if versions else None
 
 
+_VID = r"(\d)(\d\d)(\d\d)\b"
+_VC = r"version_compare\(\s*(?:PHP_VERSION|phpversion\(\))\s*,\s*['\"](\d+)\.(\d+)[^'\"]*['\"]"
+# A refusal: "PHP_VERSION_ID < 80200" or "80200 > PHP_VERSION_ID" in any
+# context, and "PHP_VERSION_ID >= 80200" only when returned, as a
+# check_config or support helper does. A feature switch such as
+# "if (PHP_VERSION_ID >= 80100) { ... }" is not a floor.
 GUARD_PATTERNS = (
-    re.compile(r"PHP_VERSION_ID\s*\)?\s*(?:>=|<)\s*(\d)(\d\d)(\d\d)\b"),
-    re.compile(r"version_compare\(\s*(?:PHP_VERSION|phpversion\(\))\s*,\s*['\"](\d+)\.(\d+)"),
+    (re.compile(r"PHP_VERSION_ID\s*\)?\s*<\s*" + _VID), False),
+    (re.compile(r"\b" + _VID[:-2] + r"\s*>\s*\(?\s*PHP_VERSION_ID"), False),
+    (re.compile(r"PHP_VERSION_ID\s*\)?\s*>=\s*" + _VID), True),
+    (re.compile(_VC + r"\s*,\s*['\"](?:<|lt)['\"]"), False),
+    (re.compile(_VC + r"\s*\)\s*<\s*0"), False),
+    (re.compile(_VC + r"\s*,\s*['\"](?:>=|ge)['\"]"), True),
+    (re.compile(_VC + r"\s*\)\s*>=\s*0"), True),
 )
 
 
 def guard_floor(setup_text):
-    """The PHP version setup.php refuses below, as (version, line), from
-    PHP_VERSION_ID >= 80200 or version_compare(PHP_VERSION, '8.2', ...)."""
+    """The PHP version setup.php refuses below, as (version, line)."""
     best = None
-    for pattern in GUARD_PATTERNS:
+    for pattern, needs_return in GUARD_PATTERNS:
         for m in pattern.finditer(setup_text):
+            line_start = setup_text.rfind("\n", 0, m.start()) + 1
+            if needs_return and not re.match(r"\s*return\b", setup_text[line_start : m.start()]):
+                continue
             version = (int(m.group(1)), int(m.group(2)))
             if best is None or vcmp(version, best[0]) > 0:
                 best = (version, line_at(setup_text, m.start()))
     return best
 
 
-def stated_floors(tree, root, info_comments):
+def php_minor(version):
+    """Compare PHP floors as major.minor: php = 8 is 8.0, 8.1.3 is 8.1."""
+    return (version[0], version[1] if len(version) > 1 else 0) if version else None
+
+
+def stated_floors(tree, root, info_comments, version=None):
     """Every PHP floor the plugin states outside its INFO php key, as
-    [(source, file, line, version)]. Only the newest CHANGELOG statement
-    counts, since older sections record earlier floors."""
+    [(source, file, line, version)]. Only the CHANGELOG section of the
+    current version counts, since older sections record earlier floors."""
     floors = []
     info = join(root, "INFO")
     for n, comment in info_comments:
-        for line, version, _ in floor_statements(comment.lstrip(";# "), markdown=False):
-            floors.append(("INFO comment", info, n + line - 1, version))
+        for line, floor, _ in floor_statements(comment.lstrip(";# "), markdown=False):
+            floors.append(("INFO comment", info, n + line - 1, floor))
     composer = tree.read(join(root, "composer.json"))
     if composer is not None:
-        version = composer_floor(composer)
-        if version:
+        floor = composer_floor(composer)
+        if floor:
             n = next((i for i, text in enumerate(lines_of(composer), 1) if '"php"' in text), None)
-            floors.append(("composer.json require.php", join(root, "composer.json"), n, version))
+            floors.append(("composer.json require.php", join(root, "composer.json"), n, floor))
     readme = tree.read(join(root, "README.md"))
     if readme is not None:
-        for line, version, _ in floor_statements(readme):
-            floors.append(("README", join(root, "README.md"), line, version))
+        for line, floor, _ in floor_statements(readme):
+            floors.append(("README", join(root, "README.md"), line, floor))
     history = history_file(tree, root)
-    if history and not history.endswith("README.md"):
-        statements = floor_statements(tree.read(history), markdown=False)
-        if statements:
-            line, version, _ = statements[0]
-            floors.append(("CHANGELOG", history, line, version))
-    return floors
+    if history and version and not history.endswith("README.md"):
+        section = changelog_section(tree.read(history), version)
+        for line, text in section[1] if section else []:
+            for _, floor, _ in floor_statements(text, markdown=False)[:1]:
+                floors.append(("CHANGELOG", history, line, floor))
+    return [(source, path, line, php_minor(floor)) for source, path, line, floor in floors if floor]
 
 
 # ---------------------------------------------------------------------------
@@ -426,14 +458,16 @@ def changelog_section(text, version):
     return None
 
 
-SOURCE_BRANCH_ROW = re.compile(r"^\|\s*\[?Source branch\]?(?:\([^)]*\))?\s*\|\s*v?(\d+(?:\.\d+)+)\s*\|\s*v?(\d+(?:\.\d+)+)?", re.I)
+SOURCE_BRANCH_ROW = re.compile(
+    r"^\|\s*\[?Source branch\]?(?:\([^)]*\))?\s*\|\s*v?(\d+(?:\.\d+)+)\s*\|\s*v?(\d+(?:\.\d+)+)?", re.I
+)
 BRANCH_PHRASE = re.compile(r"\b(?:this|the)\s+v?(\d+\.\d+(?:\.\d+)?)\s+(?:source|development|dev)\s+branch\b", re.I)
 
 
 def same_prefix(claimed, actual):
     """True when actual matches claimed to claimed's precision: README "4.0"
     for INFO 4.0.1 is fine, "3.0" is not."""
-    return vkey(actual)[:len(claimed)] == vkey(claimed)[:len(claimed)]
+    return vkey(actual)[: len(claimed)] == vkey(claimed)[: len(claimed)]
 
 
 def readme_claims(text, version, compat):
@@ -443,7 +477,9 @@ def readme_claims(text, version, compat):
         if m:
             claimed = parse_version(m.group(1))
             if claimed and vcmp(claimed, version) != 0:
-                found.append((n, f"The README's source branch row says version {m.group(1)}; INFO says {vstr(version)}"))
+                found.append(
+                    (n, f"The README's source branch row says version {m.group(1)}; INFO says {vstr(version)}")
+                )
             if m.group(2) and compat and parse_version(m.group(2)) and vcmp(parse_version(m.group(2)), compat) != 0:
                 found.append((n, f"The README's source branch row says compat {m.group(2)}; INFO says {vstr(compat)}"))
         for m in BRANCH_PHRASE.finditer(line):
@@ -457,10 +493,16 @@ def readme_claims(text, version, compat):
 # Cacti releases
 # ---------------------------------------------------------------------------
 
+
 def api_get(url, token):
-    request = urllib.request.Request(url, headers={"Accept": "application/vnd.github+json",
-                                                   "X-GitHub-Api-Version": "2022-11-28",
-                                                   "User-Agent": "cacti-plugin-release-checks"})
+    request = urllib.request.Request(
+        url,
+        headers={
+            "Accept": "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28",
+            "User-Agent": "cacti-plugin-release-checks",
+        },
+    )
     if token:
         request.add_header("Authorization", f"Bearer {token}")
     with urllib.request.urlopen(request, timeout=20) as response:
@@ -478,9 +520,14 @@ def cacti_releases(token):
             raise ValueError("the latest release has no release/ tag")
     except (urllib.error.URLError, OSError, ValueError, KeyError, TypeError) as exc:
         released = {parse_version(v) for v in PINNED_RELEASES}
-        return released, parse_version(PINNED_LATEST), (
-            f"The Cacti release list could not be read from the GitHub API ({exc}); "
-            f"the pinned list was used instead (latest {PINNED_LATEST})")
+        return (
+            released,
+            parse_version(PINNED_LATEST),
+            (
+                f"The Cacti release list could not be read from the GitHub API ({exc}); "
+                f"the pinned list was used instead (latest {PINNED_LATEST})"
+            ),
+        )
     released |= {parse_version(v) for v in PINNED_RELEASES}
     return released, latest, None
 
@@ -488,6 +535,7 @@ def cacti_releases(token):
 # ---------------------------------------------------------------------------
 # lint
 # ---------------------------------------------------------------------------
+
 
 def plugin_facts(tree, info_path):
     """Read INFO and the PHP floors at one commit."""
@@ -498,13 +546,14 @@ def plugin_facts(tree, info_path):
     root = str(PurePosixPath(info_path).parent)
     root = "" if root == "." else root
     php_value = keys.get("php", (None, None))
+    version = parse_version(keys.get("version", ("", 0))[0])
     return {
         "root": root,
         "keys": keys,
-        "version": parse_version(keys.get("version", ("", 0))[0]),
+        "version": version,
         "compat": compat_floor(keys["compat"][0])[0] if "compat" in keys else None,
-        "php": parse_version(php_value[0]) if php_value[0] else None,
-        "floors": stated_floors(tree, root, comments),
+        "php": php_minor(parse_version(php_value[0])) if php_value[0] else None,
+        "floors": stated_floors(tree, root, comments, version),
     }
 
 
@@ -526,14 +575,23 @@ def lint(tree, info_path, releases, base_tree=None, tag=None):
     if "version" not in keys:
         found.append(finding("info", ERROR, "INFO has no version", info_path))
     elif version is None:
-        found.append(finding("info", ERROR, f"INFO version {keys['version'][0]!r} is not a version like 1.2 or 1.2.3",
-                             info_path, keys["version"][1]))
+        found.append(
+            finding(
+                "info",
+                ERROR,
+                f"INFO version {keys['version'][0]!r} is not a version like 1.2 or 1.2.3",
+                info_path,
+                keys["version"][1],
+            )
+        )
 
     released, latest, note = releases
     if note:
         found.append(finding("info", WARNING, note))
     if "compat" not in keys:
-        found.append(finding("info", ERROR, "INFO has no compat, so Cacti treats the plugin as a legacy plugin", info_path))
+        found.append(
+            finding("info", ERROR, "INFO has no compat, so Cacti treats the plugin as a legacy plugin", info_path)
+        )
     else:
         value, line = keys["compat"]
         floor, operators = compat_floor(value)
@@ -542,20 +600,44 @@ def lint(tree, info_path, releases, base_tree=None, tag=None):
         else:
             upcoming = upcoming_releases(latest)
             if vcmp(floor, latest) > 0 and vkey(floor) in {vkey(u) for u in upcoming}:
-                found.append(finding("info", NOTICE,
-                                     f"INFO compat {value} targets the next Cacti release; the latest release is "
-                                     f"{vstr(latest)}, so the plugin installs only once {value} is out", info_path, line))
+                found.append(
+                    finding(
+                        "info",
+                        NOTICE,
+                        f"INFO compat {value} targets the next Cacti release; the latest release is "
+                        f"{vstr(latest)}, so the plugin installs only once {vstr(floor)} is out",
+                        info_path,
+                        line,
+                    )
+                )
             elif vcmp(floor, latest) > 0:
-                found.append(finding("info", ERROR,
-                                     f"INFO compat {value} is beyond the next Cacti release on any active line "
-                                     f"({', '.join(vstr(u) for u in upcoming)}; latest release {vstr(latest)}); "
-                                     "Cacti refuses to install the plugin", info_path, line))
+                found.append(
+                    finding(
+                        "info",
+                        ERROR,
+                        f"INFO compat {value} is beyond the next Cacti release on any active line "
+                        f"({', '.join(vstr(u) for u in upcoming)}; latest release {vstr(latest)}); "
+                        "Cacti refuses to install the plugin",
+                        info_path,
+                        line,
+                    )
+                )
             elif floor not in released:
-                found.append(finding("info", WARNING, f"INFO compat {value} names no Cacti release tag", info_path, line))
+                found.append(
+                    finding("info", WARNING, f"INFO compat {value} names no Cacti release tag", info_path, line)
+                )
             if operators:
-                found.append(finding("info", WARNING,
-                                     f"INFO compat {value!r} uses version constraints, which only Cacti 1.3 reads; "
-                                     "Cacti 1.2.x compares compat as one version", info_path, line))
+                found.append(
+                    finding(
+                        "info",
+                        WARNING,
+                        f"INFO compat {value!r} uses version constraints, which only Cacti 1.3 reads; "
+                        "Cacti 1.2.x compares compat as one plain version and misreads the operators, "
+                        "so a 1.2.x release older than the floor may still install the plugin",
+                        info_path,
+                        line,
+                    )
+                )
 
     found += lint_php(tree, facts, info_path)
 
@@ -566,8 +648,15 @@ def lint(tree, info_path, releases, base_tree=None, tag=None):
     if version and version_changed:
         found += lint_history(tree, root, version, facts["compat"], tag)
     if tag and version and (tag_version(tag) is None or vcmp(tag_version(tag), version) != 0):
-        found.append(finding("version", ERROR, f"Tag {tag} does not match INFO version {vstr(version)}",
-                             info_path, keys["version"][1]))
+        found.append(
+            finding(
+                "version",
+                ERROR,
+                f"Tag {tag} does not match INFO version {vstr(version)}",
+                info_path,
+                keys["version"][1],
+            )
+        )
     return found
 
 
@@ -575,7 +664,9 @@ def lint_php(tree, facts, info_path):
     found = []
     keys, root, floors = facts["keys"], facts["root"], facts["floors"]
     if "php" in keys and facts["php"] is None:
-        found.append(finding("php", ERROR, f"INFO php {keys['php'][0]!r} is not a version like 8.2", info_path, keys["php"][1]))
+        found.append(
+            finding("php", ERROR, f"INFO php {keys['php'][0]!r} is not a version like 8.2", info_path, keys["php"][1])
+        )
     declared = facts["php"]
     distinct = {vkey(f[3]) for f in floors}
     if len(distinct) > 1:
@@ -584,13 +675,26 @@ def lint_php(tree, facts, info_path):
     if declared:
         for source, path, line, version in floors:
             if vcmp(version, declared) != 0:
-                found.append(finding("php", ERROR, f"{source} states PHP {vstr(version)}, but INFO php is {vstr(declared)}",
-                                     path, line))
+                found.append(
+                    finding(
+                        "php",
+                        ERROR,
+                        f"{source} states PHP {vstr(version)}, but INFO php is {vstr(declared)}",
+                        path,
+                        line,
+                    )
+                )
     elif floors:
         source, path, line, version = max(floors, key=lambda f: vkey(f[3]))
-        found.append(finding("php", NOTICE,
-                             f"{source} states PHP {vstr(version)} or later, but INFO declares no php key; "
-                             f"add php = {vstr(version)} to INFO", info_path))
+        found.append(
+            finding(
+                "php",
+                NOTICE,
+                f"{source} states PHP {vstr(version)} or later, but INFO declares no php key; "
+                f"add php = {vstr(version)} to INFO",
+                info_path,
+            )
+        )
 
     floor = effective_floor(facts)
     setup_path = join(root, "setup.php")
@@ -598,26 +702,52 @@ def lint_php(tree, facts, info_path):
     guard = guard_floor(setup) if setup is not None else None
     if floor and guard is None:
         origin = "INFO php" if declared else next(f"{f[0]} ({f[1]}:{f[2]})" for f in floors if vcmp(f[3], floor) == 0)
-        found.append(finding("php", ERROR,
-                             f"{origin} sets a PHP {vstr(floor)} floor, but setup.php does not enforce it; "
-                             "refuse install and check_config below it (PHP_VERSION_ID >= "
-                             f"{floor[0]}{floor[1]:02d}00), as thold and audit do", setup_path))
+        found.append(
+            finding(
+                "php",
+                ERROR,
+                f"{origin} sets a PHP {vstr(floor)} floor, but setup.php does not enforce it; "
+                "refuse install and check_config below it (PHP_VERSION_ID >= "
+                f"{floor[0]}{floor[1]:02d}00), as thold and audit do",
+                setup_path,
+            )
+        )
     elif floor and guard and vcmp(guard[0], floor) != 0:
-        found.append(finding("php", ERROR, f"setup.php enforces PHP {vstr(guard[0])}, but the stated floor is {vstr(floor)}",
-                             setup_path, guard[1]))
+        found.append(
+            finding(
+                "php",
+                ERROR,
+                f"setup.php enforces PHP {vstr(guard[0])}, but the stated floor is {vstr(floor)}",
+                setup_path,
+                guard[1],
+            )
+        )
     elif guard and not floor:
-        found.append(finding("php", NOTICE, f"setup.php enforces PHP {vstr(guard[0])}; add php = {vstr(guard[0])} to INFO",
-                             setup_path, guard[1]))
+        found.append(
+            finding(
+                "php",
+                NOTICE,
+                f"setup.php enforces PHP {vstr(guard[0])}; add php = {vstr(guard[0])} to INFO",
+                setup_path,
+                guard[1],
+            )
+        )
 
     floor = floor or (guard[0] if guard else None)
     if floor and facts["compat"]:
         first = php_first_cacti(floor)
         if first and vcmp(facts["compat"], first[1]) < 0:
-            found.append(finding("php", ERROR,
-                                 f"INFO compat {vstr(facts['compat'])} admits Cacti releases that do not run on "
-                                 f"PHP {vstr(floor)}; the first Cacti release supporting PHP {vstr(first[0])} is "
-                                 f"{vstr(first[1])}. Raise compat to {vstr(first[1])} or lower the PHP floor",
-                                 info_path, keys["compat"][1]))
+            found.append(
+                finding(
+                    "php",
+                    ERROR,
+                    f"INFO compat {vstr(facts['compat'])} admits Cacti releases that do not run on "
+                    f"PHP {vstr(floor)}; the first Cacti release supporting PHP {vstr(first[0])} is "
+                    f"{vstr(first[1])}. Raise compat to {vstr(first[1])} or lower the PHP floor",
+                    info_path,
+                    keys["compat"][1],
+                )
+            )
     return found
 
 
@@ -640,22 +770,31 @@ def lint_history(tree, root, version, compat, tag):
 # semver
 # ---------------------------------------------------------------------------
 
-REALM = re.compile(r"api_plugin_register_realm\(\s*[^,()]+,\s*['\"]([^'\"]+)['\"]\s*,\s*(?:__(?:esc)?\(\s*)?['\"]([^'\"]+)['\"]")
-HOOK = re.compile(r"api_plugin_register_hook\(\s*[^,()]+,\s*['\"](\w+)['\"]\s*,\s*['\"](\w+)['\"]\s*,\s*['\"]([^'\"]+)['\"]")
+REALM = re.compile(
+    r"api_plugin_register_realm\(\s*[^,()]+,\s*['\"]([^'\"]+)['\"]\s*,\s*(?:__(?:esc)?\(\s*)?['\"]([^'\"]+)['\"]"
+)
+HOOK = re.compile(
+    r"api_plugin_register_hook\(\s*[^,()]+,\s*['\"](\w+)['\"]\s*,\s*['\"](\w+)['\"]\s*,\s*['\"]([^'\"]+)['\"]"
+)
 CREATE_TABLE = re.compile(r"\bCREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?[`'\"]?(\w+)[`'\"]?", re.I)
 TABLE_CREATE = re.compile(r"\b(?:api_plugin_)?db_table_create\s*\(\s*(?:['\"]\w+['\"]\s*,\s*)?['\"](\w+)['\"]\s*,")
 ADD_COLUMN_CALL = re.compile(
-    r"\b(?:api_plugin_)?db_add_column\s*\(\s*(?:['\"]\w+['\"]\s*,\s*)?['\"](\w+)['\"]\s*,\s*(?:array\s*\(|\[)\s*['\"]name['\"]\s*=>\s*['\"](\w+)['\"]")
+    r"\b(?:api_plugin_)?db_add_column\s*\(\s*(?:['\"]\w+['\"]\s*,\s*)?['\"](\w+)['\"]\s*,\s*(?:array\s*\(|\[)\s*['\"]name['\"]\s*=>\s*['\"](\w+)['\"]"
+)
 ADD_COLUMN_SQL = re.compile(
-    r"\bALTER\s+TABLE\s+[`]?(\w+)[`]?\s+ADD\s+(?:COLUMN\s+)?(?:IF\s+NOT\s+EXISTS\s+)?[`]?(\w+)[`]?\s+(?!INDEX|KEY|UNIQUE|PRIMARY|CONSTRAINT|FOREIGN)\w")
+    r"\bALTER\s+TABLE\s+[`]?(\w+)[`]?\s+ADD\s+(?:COLUMN\s+)?(?:IF\s+NOT\s+EXISTS\s+)?[`]?(\w+)[`]?\s+(?!INDEX|KEY|UNIQUE|PRIMARY|CONSTRAINT|FOREIGN)\w"
+)
 # Upper case only (except DROP TABLE), so prose such as "change the value"
 # in a comment or message does not match.
 BREAKING_SQL = re.compile(
     r"\b(?i:DROP\s+TABLE)\b(?!\s+IF\s+EXISTS\s+[`'\"]?\w*(?:te?mp)\w*)"
     r"|\bDROP\s+COLUMN\b|\bALTER\s+TABLE\s+[`'\"]?\w+[`'\"]?\s+DROP\s+(?!INDEX|KEY|PRIMARY|FOREIGN|CONSTRAINT)"
     r"|\bRENAME\s+(?:TABLE|COLUMN|TO)\b|\bCHANGE\s+(?:COLUMN\s+)?[`]?\w+[`]?\s+[`]?\w+[`]?\s+[a-z]*(?:INT|CHAR|TEXT|BLOB|DATE|TIME|DOUBLE|FLOAT|DECIMAL|ENUM)"
-    r"|\bdb_remove_column\s*\(|\bapi_plugin_db_drop")
-FUNCTION_DEF = re.compile(r"^\s*(?:(?:public|private|protected|static|final|abstract)\s+)*function\s+&?(\w+)\s*\(", re.M)
+    r"|\bdb_remove_column\s*\(|\bapi_plugin_db_drop"
+)
+FUNCTION_DEF = re.compile(
+    r"^\s*(?:(?:public|private|protected|static|final|abstract)\s+)*function\s+&?(\w+)\s*\(", re.M
+)
 TEMPLATE_PATH = re.compile(r"(^|/)templates?/")
 
 
@@ -691,13 +830,13 @@ def settings_keys(tree, root, sources):
         m = re.search(r"function\s+" + re.escape(func) + r"\s*\(", text)
         if not m:
             continue
-        nxt = re.search(r"^function\s", text[m.end():], re.M)
+        nxt = re.search(r"^function\s", text[m.end() :], re.M)
         body_end = m.end() + nxt.start() if nxt else len(text)
-        body = text[m.start():body_end]
+        body = text[m.start() : body_end]
         openers = list(re.finditer(r"['\"](\w+)['\"]\s*=>\s*(?:array\s*\(|\[)", body))
         for i, opener in enumerate(openers):
             stop = openers[i + 1].start() if i + 1 < len(openers) else len(body)
-            chunk = body[opener.end():stop]
+            chunk = body[opener.end() : stop]
             method = re.search(r"['\"]method['\"]\s*=>\s*['\"](\w+)", chunk)
             if "friendly_name" in chunk and method and method.group(1) != "spacer":
                 keys.setdefault(opener.group(1), (path, line_at(text, m.start() + opener.start())))
@@ -722,8 +861,22 @@ def added_lines(repo, old, new, paths):
     """Yield (path, line number, text) for each line the diff adds."""
     if not paths:
         return
-    diff = git(repo, "diff", "-U0", "--text", "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames",
-               "--src-prefix=a/", "--dst-prefix=b/", old, new, "--", *paths).decode("utf-8", errors="replace")
+    diff = git(
+        repo,
+        "diff",
+        "-U0",
+        "--text",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--no-color",
+        "--no-renames",
+        "--src-prefix=a/",
+        "--dst-prefix=b/",
+        old,
+        new,
+        "--",
+        *paths,
+    ).decode("utf-8", errors="replace")
     path, line = None, 0
     for raw in diff.split("\n"):
         if raw.startswith("+++ "):
@@ -760,8 +913,9 @@ def overrides(repo, old, new, section_lines, labels):
     for label in labels:
         if label.lower().startswith("semver-override"):
             found.append(f"pull request label {label!r}")
-    log = git(repo, "log", "--format=%h%x1f%(trailers:key=Semver-Override,valueonly,separator=%x1e)%x1d",
-              f"{old}..{new}").decode(errors="replace")
+    log = git(
+        repo, "log", "--format=%h%x1f%(trailers:key=Semver-Override,valueonly,separator=%x1e)%x1d", f"{old}..{new}"
+    ).decode(errors="replace")
     for record in log.split("\x1d"):
         sha, _, values = record.strip().partition("\x1f")
         for value in filter(None, (v.strip() for v in values.split("\x1e"))):
@@ -793,10 +947,16 @@ def semver(repo, info_path, head="HEAD", tag=None, base=None, labels=()):
     released = sorted(tags, key=vkey)
     if released and vcmp(new, released[-1]) <= 0:
         same = vcmp(new, released[-1]) == 0 or new in tags
-        found.append(finding("version", ERROR,
-                             f"Version {vstr(new)} is {'already released' if same else 'lower than the released'} "
-                             f"{tags[released[-1]] if not same else tags.get(new, released[-1])}",
-                             info_path, facts["keys"]["version"][1]))
+        found.append(
+            finding(
+                "version",
+                ERROR,
+                f"Version {vstr(new)} is {'already released' if same else 'lower than the released'} "
+                f"{tags[released[-1]] if not same else tags.get(new, released[-1])}",
+                info_path,
+                facts["keys"]["version"][1],
+            )
+        )
     older = [v for v in released if vcmp(v, new) < 0]
     if not older:
         return found, {"new": vstr(new), "previous": None}
@@ -805,8 +965,15 @@ def semver(repo, info_path, head="HEAD", tag=None, base=None, labels=()):
     actual = bump_level(prev, new)
     gap = version_gap(prev, new)
     if gap:
-        found.append(finding("version", WARNING, f"Version {vstr(new)} skips {gap} after {prev_tag}",
-                             info_path, facts["keys"]["version"][1]))
+        found.append(
+            finding(
+                "version",
+                WARNING,
+                f"Version {vstr(new)} skips {gap} after {prev_tag}",
+                info_path,
+                facts["keys"]["version"][1],
+            )
+        )
 
     old_tree = GitTree(repo, prev_tag)
     old_facts = plugin_facts(old_tree, info_path) or {"compat": None, "php": None, "floors": []}
@@ -824,8 +991,14 @@ def semver(repo, info_path, head="HEAD", tag=None, base=None, labels=()):
 
     info_lines = facts["keys"]
     if old_facts["compat"] and facts["compat"] and vcmp(facts["compat"], old_facts["compat"]) > 0:
-        detections.append((MAJOR, f"compat raised from {vstr(old_facts['compat'])} to {vstr(facts['compat'])}",
-                           info_path, info_lines["compat"][1]))
+        detections.append(
+            (
+                MAJOR,
+                f"compat raised from {vstr(old_facts['compat'])} to {vstr(facts['compat'])}",
+                info_path,
+                info_lines["compat"][1],
+            )
+        )
     old_php, new_php = effective_floor(old_facts), effective_floor(facts)
     if old_php and new_php and vcmp(new_php, old_php) > 0:
         line = info_lines["php"][1] if "php" in info_lines else None
@@ -833,10 +1006,15 @@ def semver(repo, info_path, head="HEAD", tag=None, base=None, labels=()):
 
     for sha, subject, value in info_version_history(repo, prev_tag, head, info_path):
         if vcmp(value, new) > 0 and bump_level(prev, value) > actual:
-            detections.append((bump_level(prev, value),
-                               f"INFO version was {vstr(value)} at {sha} ({subject}) before this release set "
-                               f"{vstr(new)}; a release prepared as {BUMP_NAMES[bump_level(prev, value)]} was renumbered",
-                               info_path, None))
+            detections.append(
+                (
+                    bump_level(prev, value),
+                    f"INFO version was {vstr(value)} at {sha} ({subject}) before this release set "
+                    f"{vstr(new)}; a release prepared as {BUMP_NAMES[bump_level(prev, value)]} was renumbered",
+                    info_path,
+                    info_lines["version"][1],
+                )
+            )
 
     old_src, new_src = old_tree.sources(root), head_tree.sources(root)
     detections += structural_changes(repo, prev_tag, head, root, old_tree, head_tree, old_src, new_src)
@@ -850,14 +1028,24 @@ def semver(repo, info_path, head="HEAD", tag=None, base=None, labels=()):
     severity = NOTICE if applied else ERROR
     if applied:
         summary["override"] = applied
-    for level, message, path, line in detections:
+    for level, message, path, line, *at_base in detections:
+        # A location at the previous tag names a file the new commit may not
+        # have; "base" keeps it out of the file annotations.
+        ref = "base" if at_base and at_base[0] else head
         if level == PATCH:
             found.append(finding("semver", NOTICE, message, path, line))
         elif level > actual:
-            found.append(finding("semver", severity,
-                                 f"{vstr(prev)} to {vstr(new)} is a {BUMP_NAMES[actual]} bump, but this needs a "
-                                 f"{BUMP_NAMES[level]} one: {message}" + (" (overridden)" if applied else ""),
-                                 path, line, ref=head if path else None))
+            found.append(
+                finding(
+                    "semver",
+                    severity,
+                    f"{vstr(prev)} to {vstr(new)} is a {BUMP_NAMES[actual]} bump, but this needs a "
+                    f"{BUMP_NAMES[level]} one: {message}" + (" (overridden)" if applied else ""),
+                    path,
+                    line,
+                    ref=ref if path else None,
+                )
+            )
     return found, summary
 
 
@@ -875,8 +1063,9 @@ def version_gap(prev, new):
 def info_version_history(repo, old, new, info_path):
     """Yield (short sha, subject, version) for each INFO version set between
     two commits."""
-    log = git(repo, "log", "-p", "--format=%x1d%h%x1f%s", "--no-ext-diff", "--no-textconv",
-              f"{old}..{new}", "--", info_path).decode(errors="replace")
+    log = git(
+        repo, "log", "-p", "--format=%x1d%h%x1f%s", "--no-ext-diff", "--no-textconv", f"{old}..{new}", "--", info_path
+    ).decode(errors="replace")
     for record in log.split("\x1d")[1:]:
         header, _, body = record.partition("\n")
         sha, _, subject = header.partition("\x1f")
@@ -900,12 +1089,21 @@ def structural_changes(repo, old, new, root, old_tree, new_tree, old_src, new_sr
     for files, display, path, line in old_realms:
         match = [r for r in new_realms if r[0] & files]
         if not match:
-            out.append((MAJOR, f"removes realm '{display}' ({', '.join(sorted(files))}; {path}:{line} at {old})", None, None))
+            out.append(
+                (MAJOR, f"removes realm '{display}' ({', '.join(sorted(files))}) defined at {old}", path, line, True)
+            )
         elif all(r[1] != display for r in match):
             # Cacti finds the realm by file, so user permissions survive a
             # new display name; it is reported, not counted.
-            out.append((PATCH, f"renames realm '{display}' to '{match[0][1]}'; permissions carry over because "
-                               "Cacti matches realms by file", match[0][2], match[0][3]))
+            out.append(
+                (
+                    PATCH,
+                    f"renames realm '{display}' to '{match[0][1]}'; permissions carry over because "
+                    "Cacti matches realms by file",
+                    match[0][2],
+                    match[0][3],
+                )
+            )
     for files, display, path, line in new_realms:
         if not any(r[0] & files for r in old_realms):
             out.append((MINOR, f"adds realm '{display}'", path, line))
@@ -923,10 +1121,10 @@ def structural_changes(repo, old, new, root, old_tree, new_tree, old_src, new_sr
             out.append((MINOR, f"adds setting {key}", *new_settings[key]))
         for key in sorted(set(old_settings) - set(new_settings)):
             path, line = old_settings[key]
-            out.append((MAJOR, f"removes setting {key} ({path}:{line} at {old})", None, None))
+            out.append((MAJOR, f"removes setting {key} defined at {old}", path, line, True))
 
     status = git(repo, "diff", "--name-status", "-M", "--no-ext-diff", old, new).decode(errors="replace")
-    hook_files = {join(root, k[2]): k[0] for k in old_hooks}
+    hook_files = {join(root, k[2]): (k[0], where) for k, where in old_hooks.items()}
     entry_points = cli_entry_points(old_src)
     new_paths = set(new_tree.blobs())
     for row in status.split("\n"):
@@ -936,16 +1134,21 @@ def structural_changes(repo, old, new, root, old_tree, new_tree, old_src, new_sr
         kind, path = parts[0], parts[1]
         if kind.startswith(("D", "R")) and path not in new_paths:
             if path in hook_files:
-                out.append((MAJOR, f"deletes {path}, registered for the {hook_files[path]} hook at {old}", None, None))
+                hook, (reg_path, reg_line) = hook_files[path]
+                out.append(
+                    (MAJOR, f"deletes {path}, registered for the {hook} hook at {old}", reg_path, reg_line, True)
+                )
             elif path in entry_points:
-                out.append((MAJOR, f"deletes {path}, a command line entry point at {old}", None, None))
-        rel = path[len(root) + 1:] if root and path.startswith(root + "/") else path
+                out.append((MAJOR, f"deletes {path}, a command line entry point at {old}", path, None, True))
+        rel = path[len(root) + 1 :] if root and path.startswith(root + "/") else path
         if TEMPLATE_PATH.search(rel) and not EXCLUDED_DIRS.search(rel):
             if kind.startswith("A"):
                 out.append((MINOR, f"adds template {path}", path, None))
             elif kind.startswith(("D", "R")):
-                verb = "renames" if kind.startswith("R") else "removes"
-                out.append((MAJOR, f"{verb} template {path}", parts[-1] if kind.startswith("R") else None, None))
+                if kind.startswith("R"):
+                    out.append((MAJOR, f"renames template {path} to {parts[-1]}", parts[-1], None))
+                else:
+                    out.append((MAJOR, f"removes template {path} (present at {old})", path, None, True))
 
     base_corpus = {line.strip() for text in old_src.values() for line in lines_of(text)}
     for path, line, text in added_lines(repo, old, new, sorted(new_src)):
@@ -968,6 +1171,7 @@ def structural_changes(repo, old, new, root, old_tree, new_tree, old_src, new_sr
 # matrix
 # ---------------------------------------------------------------------------
 
+
 def matrix(tree, info_path, releases, fallback_php):
     """The install smoke test entries; an entry with an error cannot run and
     fails with that message."""
@@ -980,6 +1184,8 @@ def matrix(tree, info_path, releases, fallback_php):
         setup = tree.read(join(facts["root"], "setup.php"))
         guard = guard_floor(setup) if setup else None
         floor = guard[0] if guard else parse_version(fallback_php)
+    if floor is None:
+        raise SystemExit(f"--fallback-php {fallback_php!r} is not a PHP version like 8.2")
     php = f"{floor[0]}.{floor[1]}"
     entries = []
     compat = facts["compat"]
@@ -989,19 +1195,34 @@ def matrix(tree, info_path, releases, fallback_php):
         branch = upcoming_branch(compat, latest)
         entries.append({"label": f"upcoming compat {vstr(compat)} ({branch})", "cacti_ref": branch, "php": php})
     elif vcmp(compat, latest) > 0:
-        entries.append({"label": f"oldest compat {vstr(compat)}", "cacti_ref": "", "php": php,
-                        "error": f"INFO compat {vstr(compat)} is beyond the next Cacti release (latest {vstr(latest)})"})
+        entries.append(
+            {
+                "label": f"oldest compat {vstr(compat)}",
+                "cacti_ref": "",
+                "php": php,
+                "error": f"INFO compat {vstr(compat)} is beyond the next Cacti release (latest {vstr(latest)})",
+            }
+        )
     elif vcmp(compat, (1, 2, 0)) < 0:
-        entries.append({"label": f"oldest compat {vstr(compat)}", "cacti_ref": "", "php": php,
-                        "error": f"INFO compat {vstr(compat)} predates Cacti 1.2.0, which has no command line installer; "
-                                 "raise compat to a release the plugin is tested on"})
+        entries.append(
+            {
+                "label": f"oldest compat {vstr(compat)}",
+                "cacti_ref": "",
+                "php": php,
+                "error": f"INFO compat {vstr(compat)} predates Cacti 1.2.0, which has no command line installer; "
+                "raise compat to a release the plugin is tested on",
+            }
+        )
     elif compat != latest:
         ref = f"release/{vstr(compat)}" if compat in released else ""
         entry = {"label": f"oldest compat {vstr(compat)}", "cacti_ref": ref, "php": php}
         if not ref:
             entry["error"] = f"INFO compat {vstr(compat)} names no Cacti release tag"
         entries.append(entry)
-    entries.append({"label": f"latest release {vstr(latest)}", "cacti_ref": f"release/{vstr(latest)}", "php": php})
+    # A compat naming the next release refuses every released Cacti, so its
+    # branch is the newest Cacti it can be installed on.
+    if compat is None or vcmp(compat, latest) <= 0:
+        entries.append({"label": f"latest release {vstr(latest)}", "cacti_ref": f"release/{vstr(latest)}", "php": php})
     for entry in entries:
         entry.setdefault("error", "")
     return entries, note
@@ -1010,6 +1231,7 @@ def matrix(tree, info_path, releases, fallback_php):
 # ---------------------------------------------------------------------------
 # publish
 # ---------------------------------------------------------------------------
+
 
 def clean(text):
     """Make text from the plugin repository safe inside a Markdown table cell
@@ -1023,13 +1245,17 @@ def render(report):
     counts = {s: sum(1 for f in findings if f["severity"] == s) for s in (ERROR, WARNING, NOTICE)}
     mode = report.get("mode", "advisory")
     out = [COMMENT_MARKER, "### Plugin release checks", ""]
-    out.append(f"{counts[ERROR]} error(s), {counts[WARNING]} warning(s), {counts[NOTICE]} notice(s). "
-               f"Mode: {mode}" + (" (errors fail the check)." if mode == "blocking" else " (nothing fails the check)."))
+    out.append(
+        f"{counts[ERROR]} error(s), {counts[WARNING]} warning(s), {counts[NOTICE]} notice(s). "
+        f"Mode: {mode}" + (" (errors fail the check)." if mode == "blocking" else " (nothing fails the check).")
+    )
     semver_summary = report.get("semver") or {}
     if semver_summary.get("previous"):
         out.append("")
-        out.append(f"Version {semver_summary['new']} after {clean(semver_summary['previous'])}: "
-                   f"a {semver_summary['bump']} bump; the changes need at least {semver_summary['required']}.")
+        out.append(
+            f"Version {semver_summary['new']} after {clean(semver_summary['previous'])}: "
+            f"a {semver_summary['bump']} bump; the changes need at least {semver_summary['required']}."
+        )
     elif semver_summary.get("skipped"):
         out.append("")
         out.append(f"Semver gate skipped: {clean(semver_summary['skipped'])}.")
@@ -1039,10 +1265,15 @@ def render(report):
         out += ["", "| Severity | Check | Where | Finding |", "| --- | --- | --- | --- |"]
         for f in sorted(findings, key=lambda f: ({ERROR: 0, WARNING: 1, NOTICE: 2}[f["severity"]], f["check"])):
             where = f"{f['file']}:{f['line']}" if f.get("file") and f.get("line") else (f.get("file") or "")
-            out.append(f"| {f['severity']} | {f['check']} | {('`' + clean(where) + '`') if where else ''} | {clean(f['message'])} |")
-    out += ["", "Overrides: a `semver-override` pull request label, a `Semver-Override: <reason>` commit trailer, "
-                "or a `semver-override: <reason>` line in the version's CHANGELOG section. "
-                "See docs/plugin-release-checks.md in Cacti/.github."]
+            out.append(
+                f"| {f['severity']} | {f['check']} | {('`' + clean(where) + '`') if where else ''} | {clean(f['message'])} |"
+            )
+    out += [
+        "",
+        "Overrides: a `semver-override` pull request label, a `Semver-Override: <reason>` commit trailer, "
+        "or a `semver-override: <reason>` line in the version's CHANGELOG section. "
+        "See docs/plugin-release-checks.md in Cacti/.github.",
+    ]
     return "\n".join(out) + "\n"
 
 
@@ -1058,9 +1289,17 @@ def annotate(findings, blocking):
 
 def api_send(method, url, token, body=None):
     data = json.dumps(body).encode() if body is not None else None
-    request = urllib.request.Request(url, data=data, method=method, headers={
-        "Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28",
-        "User-Agent": "cacti-plugin-release-checks", "Authorization": f"Bearer {token}"})
+    request = urllib.request.Request(
+        url,
+        data=data,
+        method=method,
+        headers={
+            "Accept": "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28",
+            "User-Agent": "cacti-plugin-release-checks",
+            "Authorization": f"Bearer {token}",
+        },
+    )
     if data is not None:
         request.add_header("Content-Type", "application/json")
     with urllib.request.urlopen(request, timeout=20) as response:
@@ -1068,10 +1307,29 @@ def api_send(method, url, token, body=None):
         return json.loads(raw) if raw else None
 
 
+def api_list(url, token):
+    """Every item of a paginated list endpoint, following up to 10 pages."""
+    items = []
+    for page in range(1, 11):
+        batch = api_send("GET", f"{url}{'&' if '?' in url else '?'}per_page=100&page={page}", token)
+        if not isinstance(batch, list):
+            raise ValueError(f"expected a list from {url}")
+        items += batch
+        if len(batch) < 100:
+            break
+    return items
+
+
 def upsert_comment(repo, number, token, body):
-    comments = api_send("GET", f"{API}/repos/{repo}/issues/{number}/comments?per_page=100", token)
-    mine = next((c for c in comments if COMMENT_MARKER in (c.get("body") or "")
-                 and (c.get("user") or {}).get("login") == "github-actions[bot]"), None)
+    comments = api_list(f"{API}/repos/{repo}/issues/{number}/comments", token)
+    mine = next(
+        (
+            c
+            for c in comments
+            if COMMENT_MARKER in (c.get("body") or "") and (c.get("user") or {}).get("login") == "github-actions[bot]"
+        ),
+        None,
+    )
     if mine:
         api_send("PATCH", f"{API}/repos/{repo}/issues/comments/{mine['id']}", token, {"body": body})
     else:
@@ -1080,7 +1338,7 @@ def upsert_comment(repo, number, token, body):
 
 def open_issue(repo, tag, token, body):
     title = f"Release checks for {tag}"
-    issues = api_send("GET", f"{API}/repos/{repo}/issues?state=open&creator=github-actions%5Bbot%5D&per_page=100", token)
+    issues = api_list(f"{API}/repos/{repo}/issues?state=open&creator=github-actions%5Bbot%5D", token)
     mine = next((i for i in issues if i.get("title") == title and COMMENT_MARKER in (i.get("body") or "")), None)
     if mine:
         api_send("PATCH", f"{API}/repos/{repo}/issues/{mine['number']}", token, {"body": body})
@@ -1115,8 +1373,9 @@ def publish(report, env):
 # Command line
 # ---------------------------------------------------------------------------
 
+
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    parser = argparse.ArgumentParser(description="Release checks for Cacti plugins.")
     sub = parser.add_subparsers(dest="command", required=True)
     for name in ("lint", "semver", "matrix"):
         p = sub.add_parser(name)
@@ -1162,8 +1421,9 @@ def main(argv=None):
         result = {"findings": lint(tree, args.info, cacti_releases(token), base, args.tag)}
     else:
         labels = json.loads(args.labels) if args.labels else []
-        findings, summary = semver(args.plugin, args.info, args.ref, args.tag, args.base,
-                                   [str(label) for label in labels if label])
+        findings, summary = semver(
+            args.plugin, args.info, args.ref, args.tag, args.base, [str(label) for label in labels if label]
+        )
         result = {"findings": findings, "semver": summary}
     text = json.dumps(result, indent=2)
     if args.out:

@@ -12,7 +12,8 @@ key, else the stated floor, else the `setup.php` guard, else `fallback_php`):
 - the oldest Cacti that `compat` admits, from its `release/<version>` tag, or
   from the `1.2.x` or `develop` branch when compat names the next unreleased
   version on that line;
-- the latest Cacti release.
+- the latest Cacti release, unless compat names the next unreleased version:
+  every released Cacti refuses such a plugin, so the branch is the only entry.
 
 An entry that cannot run fails with the reason: a compat older than Cacti
 1.2.0, which has no command line installer, or a compat beyond the next

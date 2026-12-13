@@ -23,16 +23,24 @@ With `mode: blocking`, an error fails the check.
   install the plugin. The release list comes from the GitHub API with the
   workflow token. If the API cannot be read, the pinned list in the script is
   used and the run says so with a warning.
-- A compat with operators, which only Cacti 1.3 reads, gets a warning.
+- A compat with operators, which only Cacti 1.3 reads, gets a warning: Cacti
+  1.2.x compares compat as a plain version and misreads the operators, so
+  for example `>=1.2.32` compares lower than every 1.2.x release.
 - Every PHP floor the plugin states is collected: an `INFO` comment, `composer.json`
-  `require.php`, the README ("PHP 8.2 or later", "requires ... PHP 8.2") and the
-  newest CHANGELOG statement ("Require PHP 8.2 or later"). Clauses about the
-  test suite or CI, and statements about Cacti's own PHP requirement, are
-  ignored. Then:
+  `require.php`, the README ("PHP 8.2 or later", "requires ... PHP 8.2",
+  "PHP 8.2+", a `| PHP | 8.2 |` table row) and the first statement in the
+  CHANGELOG section of the current version ("Require PHP 8.2 or later"); older
+  sections record earlier floors. Clauses about the test suite or CI, fixes,
+  deprecations and recommendations, and statements about Cacti's own PHP
+  requirement, are ignored. Then:
   - stated floors that disagree with each other, or with an `INFO` `php` key, are errors;
   - a floor that `setup.php` does not enforce is an error. The guard is
-    `PHP_VERSION_ID >= 80200` or `version_compare(PHP_VERSION, '8.2', ...)` in
-    `setup.php`, as thold and audit use in their install and check_config functions;
+    a refusal in `setup.php`: `PHP_VERSION_ID < 80200` or
+    `version_compare(PHP_VERSION, '8.2', '<')` anywhere, or
+    `return PHP_VERSION_ID >= 80200;` (or the `version_compare()` form) in a
+    support helper, as thold and audit use in their install and check_config
+    functions. A feature switch such as `if (PHP_VERSION_ID >= 80100)` is not
+    a guard;
   - a guard that enforces a different version is an error;
   - a floor without an `INFO` `php` key is a notice. Cacti does not read the
     key, but it records the floor where tools can find it (thold declares
@@ -62,7 +70,9 @@ release or tag event.
 ### Semver gate (version changes and releases)
 
 The new version is compared with the newest release tag below it. Each
-finding names the file and line that caused it.
+finding names the file and line that caused it; a removal names where the
+removed item was defined at the previous tag, and that location is left out
+of the file annotations because the file may no longer exist.
 
 At least a minor bump is needed when the version's CHANGELOG section lists a
 `feature` entry, or when the plugin adds a table or column (`CREATE TABLE`,
@@ -141,6 +151,8 @@ name: Release Checks
 on:
   pull_request:
     branches: [develop, main]
+    # labeled and unlabeled re-run the gate when a semver-override label changes.
+    types: [opened, synchronize, reopened, labeled, unlabeled]
   release:
     types: [published]
   push:

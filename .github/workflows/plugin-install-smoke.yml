@@ -226,6 +226,15 @@ jobs:
         with:
           cacti-directory: cacti
 
+      - name: Explain a Cacti install failure
+        if: failure() && steps.install-cacti.outcome == 'failure'
+        env:
+          CACTI_REF: ${{ matrix.cacti_ref }}
+          PHP_VERSION: ${{ matrix.php }}
+        run: |
+          echo "::error::Cacti $CACTI_REF does not install on PHP $PHP_VERSION, so the plugin's compat and PHP floor cannot both hold; raise compat or lower the PHP floor"
+          exit 1
+
       - name: Install the required plugins
         if: inputs.required_plugins != ''
         env:
