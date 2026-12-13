@@ -31,6 +31,13 @@ runs:
         [[ "$CACTI_DIRECTORY" =~ ^[A-Za-z0-9_][A-Za-z0-9_./-]*$ && "$CACTI_DIRECTORY" != *..* ]] \
           || { echo "cacti-directory must be a relative path inside the workspace"; exit 1; }
 
+        # PHP must be installed first, for example with setup-php-composer:
+        # it records the PHP binary path in the settings table.
+        if ! php_binary=$(command -v php); then
+          echo "::error::php is not on PATH. Install PHP, for example with Cacti/.github/actions/setup-php-composer, before this action."
+          exit 1
+        fi
+
         echo "::add-mask::cactiroot"
         printf '[client]\nuser = root\npassword = cactiroot\nhost = 127.0.0.1\n' > ~/.my.cnf
         chmod 600 ~/.my.cnf
@@ -46,4 +53,4 @@ runs:
 
         db -e 'FLUSH PRIVILEGES;'
         db cacti < "$GITHUB_WORKSPACE/$CACTI_DIRECTORY/cacti.sql"
-        db -e "INSERT INTO settings (name, value) VALUES ('path_php_binary', '$(command -v php)')" cacti
+        db -e "INSERT INTO settings (name, value) VALUES ('path_php_binary', '$php_binary')" cacti

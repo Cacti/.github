@@ -1,0 +1,97 @@
+# +-------------------------------------------------------------------------+
+# | Copyright (C) 2004-2026 The Cacti Group                                 |
+# |                                                                         |
+# | This program is free software; you can redistribute it and/or           |
+# | modify it under the terms of the GNU General Public License             |
+# | as published by the Free Software Foundation; either version 2          |
+# | of the License, or (at your option) any later version.                  |
+# +-------------------------------------------------------------------------+
+
+# Uploads OSV-Scanner results to code scanning. It is separate from
+# supply-chain.yml because a called workflow that asks for
+# security-events: write fails to start for every caller that does not grant
+# it, even when the job would be skipped. See docs/osv-code-scanning.md.
+
+name: Reusable OSV-Scanner Code Scanning Upload
+
+on:
+  workflow_call:
+    inputs:
+      category:
+        description: 'Code scanning category for the uploaded results'
+        type: string
+        required: false
+        default: 'osv-scanner'
+
+permissions:
+  contents: read
+
+jobs:
+  osv-sarif:
+    name: OSV-Scanner code scanning
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    # A pull request from a fork gets a read-only token, so the upload would
+    # fail; its findings still appear in supply-chain.yml.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    permissions:
+      contents: read
+      security-events: write
+
+    steps:
+      - name: Validate inputs
+        env:
+          CATEGORY: ${{ inputs.category }}
+        run: |
+          set -euo pipefail
+          [[ "$CATEGORY" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]{0,99}$ ]] || { echo "category must be letters, digits, ., _, / and -"; exit 1; }
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Find lockfiles
+        id: lockfiles
+        run: |
+          set -euo pipefail
+          # The same tracked lockfiles, outside vendor directories, that the
+          # OSV-Scanner step of supply-chain.yml checks.
+          git ls-files -z -- ':(glob)**/composer.lock' ':(glob)**/package-lock.json' \
+            ':(glob)**/npm-shrinkwrap.json' ':(glob)**/yarn.lock' ':(glob)**/pnpm-lock.yaml' \
+            ':(glob)**/bun.lock' ':(glob)**/go.mod' ':(glob)**/Cargo.lock' ':(glob)**/Gemfile.lock' \
+            ':(glob)**/poetry.lock' ':(glob)**/Pipfile.lock' ':(glob)**/pdm.lock' ':(glob)**/uv.lock' \
+            ':(glob)**/requirements*.txt' ':(exclude,glob)**/vendor/**' > "$RUNNER_TEMP/osv-locks"
+          echo "osv=$(tr -cd '\0' < "$RUNNER_TEMP/osv-locks" | wc -c | tr -d " ")" >> "$GITHUB_OUTPUT"
+
+      - name: Run OSV-Scanner
+        id: scan
+        if: steps.lockfiles.outputs.osv != '0'
+        run: |
+          set -euo pipefail
+          # The workspace is mounted at its own path, so the file URIs in the
+          # SARIF match the checkout and code scanning can link each alert.
+          args=()
+          while IFS= read -r -d '' lock; do
+            args+=(--lockfile "$PWD/$lock")
+          done < "$RUNNER_TEMP/osv-locks"
+          out=$(mktemp -d "$RUNNER_TEMP/osv.XXXXXX")
+          chmod 777 "$out"
+          status=0
+          docker run --rm -v "$PWD:$PWD:ro" -v "$out:/out" -w "$PWD" \
+            ghcr.io/google/osv-scanner:v2.7.1@sha256:a70ffffc2bfd33482953e5d6b64c6fcdb30239717a07b0f0d3ab2859ce3e4cde \
+            scan source --format sarif --output-file /out/results.sarif "${args[@]}" || status=$?
+          # 1 means vulnerabilities were found, which is what the upload
+          # reports; 128 means none of the lockfiles listed any packages.
+          case "$status" in
+            0 | 1) echo "sarif=$out/results.sarif" >> "$GITHUB_OUTPUT" ;;
+            128) echo "OSV-Scanner found no packages in the lockfiles" ;;
+            *) exit "$status" ;;
+          esac
+
+      - name: Upload to code scanning
+        if: steps.scan.outputs.sarif != ''
+        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        with:
+          sarif_file: ${{ steps.scan.outputs.sarif }}
+          category: ${{ inputs.category }}

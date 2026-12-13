@@ -47,6 +47,26 @@ for action in setup-cacti-database install-cacti; do
 	done
 done
 
+# The PHP guard: the paragraph that starts at "# PHP must be installed".
+nophp=$(mktemp -d)
+withphp=$(mktemp -d)
+for tool in bash env; do
+	ln -s "$(command -v "$tool")" "$nophp/$tool"
+done
+cp -P "$nophp"/* "$withphp"/
+printf '#!/bin/sh\n' > "$withphp/php"
+chmod +x "$withphp/php"
+for action in setup-cacti-database install-cacti; do
+	guard=$(yq '.runs.steps[0].run' "$root/actions/$action/action.yml" | sed -n '/^# PHP must be installed/,/^$/p')
+	[ -n "$guard" ] || { fail "$action has no PHP guard"; continue; }
+	status=0
+	out=$(env -i PATH="$nophp" bash -e -c "$guard" 2>&1) || status=$?
+	[ "$status" != 0 ] || fail "$action accepted a missing php"
+	[[ "$out" == *'php is not on PATH'* ]] || fail "$action gave no clear error for a missing php: $out"
+	env -i PATH="$withphp" bash -e -c "$guard" > /dev/null 2>&1 || fail "$action rejected an installed php"
+done
+rm -rf "$nophp" "$withphp"
+
 if [ "$failures" -gt 0 ]; then
 	echo "$failures check(s) failed"
 	exit 1

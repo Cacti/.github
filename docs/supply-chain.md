@@ -26,7 +26,12 @@ them.
 Composer, npm and OSV-Scanner run from container images pinned by digest:
 `composer:2.10.3`, `node:24.24.0-alpine` and `ghcr.io/google/osv-scanner:v2.7.1`.
 The OSV-Scanner image is used directly because `google/osv-scanner-action`
-pulls its image by tag.
+pulls its image by tag. OSV-Scanner writes its findings as a Markdown table,
+both to the log and to the job summary.
+
+To see the OSV-Scanner findings in code scanning as well, also call
+[`osv-code-scanning.yml`](osv-code-scanning.md). It is a separate workflow
+because it needs `security-events: write`.
 
 The workflow declares `permissions: contents: read`, uses no secrets, pins
 every action by commit SHA and does not keep the token in `.git/config`.

@@ -1,0 +1,21 @@
+# Python tooling in scripts/ and tests/python/. The same rules as Cacti's
+# own ruff.toml.
+include = ["scripts/**/*.py", "tests/python/**/*.py"]
+line-length = 120
+target-version = "py312"
+
+[lint]
+select = ["E4", "E7", "E9", "F"]
+
+[format]
+quote-style = "preserve"
+# Copies of Cacti/cacti's scripts keep upstream's layout so they can be
+# compared with and re-copied from the source (see tests/python/test_ai_review.py).
+exclude = [
+	"scripts/ai_review.py",
+	"scripts/collect_security_review.py",
+	"scripts/dependency_review.py",
+	"scripts/issue_triage.py",
+	"scripts/security_review.py",
+	"tests/python/test_ai_review.py",
+]

@@ -1,0 +1,109 @@
+# +-------------------------------------------------------------------------+
+# | Copyright (C) 2004-2026 The Cacti Group                                 |
+# |                                                                         |
+# | This program is free software; you can redistribute it and/or           |
+# | modify it under the terms of the GNU General Public License             |
+# | as published by the Free Software Foundation; either version 2          |
+# | of the License, or (at your option) any later version.                  |
+# +-------------------------------------------------------------------------+
+
+# Dependabot does not update container images pinned by digest in workflow
+# run: scripts, services: blocks or the docs. Once a week this checks each
+# pinned digest against the registry and keeps one issue listing the stale
+# ones. See docs/image-digests.md.
+
+name: Image Digest Check
+
+on:
+  schedule:
+    - cron: '41 6 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: Check pinned image digests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      stale: ${{ steps.check.outputs.stale }}
+      errors: ${{ steps.check.outputs.errors }}
+      body: ${{ steps.check.outputs.body }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Anonymous registry requests only; the job has no token to pass on.
+      - name: Check the digests
+        id: check
+        run: |
+          set -euo pipefail
+          status=0
+          python3 scripts/check_image_digests.py > "$RUNNER_TEMP/digests.json" || status=$?
+          [ "$status" -le 1 ] || exit "$status"
+          jq -j '.markdown' "$RUNNER_TEMP/digests.json" > "$RUNNER_TEMP/digests.md"
+          cat "$RUNNER_TEMP/digests.md" >> "$GITHUB_STEP_SUMMARY"
+          delimiter="EOF_$(openssl rand -hex 16)"
+          {
+            echo "stale=$(jq '.stale | length' "$RUNNER_TEMP/digests.json")"
+            echo "errors=$(jq '.errors | length' "$RUNNER_TEMP/digests.json")"
+            echo "body<<$delimiter"
+            cat "$RUNNER_TEMP/digests.md"
+            echo "$delimiter"
+          } >> "$GITHUB_OUTPUT"
+
+  report:
+    name: Update the tracking issue
+    needs: check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      issues: write
+
+    steps:
+      - name: Open, update or close the issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          STALE: ${{ needs.check.outputs.stale }}
+          ERRORS: ${{ needs.check.outputs.errors }}
+          BODY: ${{ needs.check.outputs.body }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          title='Stale container image digests'
+          [[ "$STALE" =~ ^[0-9]+$ && "$ERRORS" =~ ^[0-9]+$ ]] || { echo "The check job reported no counts"; exit 1; }
+          # Only an issue this workflow opened counts, so a user cannot steer
+          # the update to another issue by reusing the title.
+          number=$(gh api -X GET "repos/$GH_REPO/issues" -f state=open -f 'creator=github-actions[bot]' -f per_page=100 \
+            --jq "[.[] | select(.pull_request == null and .title == \"$title\") | .number][0] // empty")
+          body="$RUNNER_TEMP/issue.md"
+          { printf '%s\n' "$BODY"; printf '\nFrom %s.\n' "$RUN_URL"; } > "$body"
+
+          # Lookup failures alone, often a registry hiccup, fail the run
+          # instead of opening a public issue; a stale pin opens or updates it.
+          if [ "$STALE" -gt 0 ]; then
+            if [ -n "$number" ]; then
+              gh issue edit "$number" --body-file "$body"
+              echo "Updated issue #$number"
+            else
+              gh issue create --title "$title" --body-file "$body"
+            fi
+          elif [ "$ERRORS" -gt 0 ]; then
+            echo "::error::$ERRORS image(s) could not be checked; see the check job summary"
+            exit 1
+          elif [ -n "$number" ]; then
+            gh issue close "$number" --comment "Every pinned image digest matches its tag again ($RUN_URL)."
+            echo "Closed issue #$number"
+          else
+            echo "Every pinned image digest matches its tag"
+          fi
