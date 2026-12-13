@@ -7,7 +7,8 @@
 # | of the License, or (at your option) any later version.                  |
 # +-------------------------------------------------------------------------+
 
-# Lints the shared workflows and actions and runs the tests/*.sh checks.
+# Lints the shared workflows and actions, runs ShellCheck on the shell
+# scripts and runs the tests/*.sh checks.
 
 name: Workflow Checks
 
@@ -26,7 +27,7 @@ concurrency:
 
 jobs:
   checks:
-    name: actionlint, zizmor and workflow tests
+    name: actionlint, zizmor, ShellCheck and workflow tests
     runs-on: ubuntu-24.04
     timeout-minutes: 10
 
@@ -46,6 +47,18 @@ jobs:
           docker run --rm --network none -v "$PWD:/repo:ro" -w /repo \
             ghcr.io/zizmorcore/zizmor:1.33.1@sha256:ecd3ffe6158de1322e05a044ed43749bee12b1dccb7e1a7859bc6ac4b2a1c516 \
             --offline .github/workflows actions
+
+      # actionlint already runs ShellCheck on the run: blocks; this covers the
+      # standalone scripts.
+      - name: Run ShellCheck
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          scripts=(tests/*.sh scripts/*.sh)
+          [ "${#scripts[@]}" -gt 0 ] || { echo "No shell scripts to check"; exit 0; }
+          docker run --rm --network none -v "$PWD:/repo:ro" -w /repo \
+            koalaman/shellcheck:v0.12.0@sha256:58f379f5dc85dd049c9795f66706745f7cf9c8638f5149f4a5b87c0d42de4149 \
+            "${scripts[@]}"
 
       - name: Run the workflow tests
         run: |
