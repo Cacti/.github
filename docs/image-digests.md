@@ -17,8 +17,8 @@ The workflow has two jobs:
    comment lines. It asks each registry anonymously which digest the tag
    points to now, using the registry's own token endpoint, so it works for
    Docker Hub and `ghcr.io`. It sends `HEAD` requests only, which Docker Hub
-   does not count against its pull limit, refuses redirects, and needs no token or third-party
-   action. It writes the report to the job summary.
+   does not count against its pull limit, and refuses redirects. It needs no
+   token or third-party action, and writes the report to the job summary.
 2. `report` (`issues: write` only, no checkout and no actions) keeps one
    issue titled "Stale container image digests":
    - When a pin is stale, it opens the issue, or updates the open one, with
