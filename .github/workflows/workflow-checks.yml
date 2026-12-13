@@ -36,7 +36,7 @@ jobs:
         with:
           persist-credentials: false
           # tests/action-pins.sh checks that the internal action pins are
-          # ancestors of HEAD.
+          # commits on the base branch (origin/main or the PR's base).
           fetch-depth: 0
 
       - name: Run actionlint
