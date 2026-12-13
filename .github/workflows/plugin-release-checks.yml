@@ -1,0 +1,188 @@
+# +-------------------------------------------------------------------------+
+# | Copyright (C) 2004-2026 The Cacti Group                                 |
+# |                                                                         |
+# | This program is free software; you can redistribute it and/or           |
+# | modify it under the terms of the GNU General Public License             |
+# | as published by the Free Software Foundation; either version 2          |
+# | of the License, or (at your option) any later version.                  |
+# +-------------------------------------------------------------------------+
+
+# Lints a plugin's INFO, PHP floors, CHANGELOG and README, and checks that a
+# version bump is large enough for what changed since the previous release.
+# See docs/plugin-release-checks.md for the inputs and a caller example.
+
+name: Plugin Release Checks
+
+on:
+  workflow_call:
+    inputs:
+      # No default: a branch would let the scripts change under a caller that
+      # pinned this workflow. Callers pass the commit of their uses: line.
+      workflow_ref:
+        description: 'Full Cacti/.github commit SHA to load the scripts from; use the commit of the uses: reference'
+        type: string
+        required: true
+      plugin_info:
+        description: 'Path of the plugin INFO file, relative to the repository root'
+        type: string
+        required: false
+        default: 'INFO'
+      mode:
+        description: 'advisory reports without failing; blocking fails the check when an error stands'
+        type: string
+        required: false
+        default: 'advisory'
+
+permissions: {}
+
+jobs:
+  checks:
+    name: release checks
+    if: >-
+      github.event_name == 'pull_request' || github.event_name == 'release' ||
+      (github.event_name == 'push' && github.ref_type == 'tag')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    concurrency:
+      group: plugin-release-checks-${{ github.repository }}-${{ github.event.pull_request.number || github.ref }}
+      cancel-in-progress: true
+    outputs:
+      report: ${{ steps.report.outputs.report }}
+    env:
+      # The scripts run as the "scripts" package of the shared checkout; -P
+      # keeps the working directory off the import path.
+      PYTHONPATH: ${{ github.workspace }}/shared
+
+    steps:
+      - name: Validate inputs
+        id: inputs
+        env:
+          WORKFLOW_REF: ${{ inputs.workflow_ref }}
+          PLUGIN_INFO: ${{ inputs.plugin_info }}
+          MODE: ${{ inputs.mode }}
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          [[ "$WORKFLOW_REF" =~ ^[0-9a-f]{40}$ ]] || { echo "workflow_ref must be a full commit SHA"; exit 1; }
+          [[ "$PLUGIN_INFO" =~ ^[A-Za-z0-9_][A-Za-z0-9_./-]*$ && "$PLUGIN_INFO" != *..* ]] || { echo "plugin_info must be a relative path inside the repository"; exit 1; }
+          [[ "$MODE" == advisory || "$MODE" == blocking ]] || { echo "mode must be advisory or blocking"; exit 1; }
+          tag=''
+          ref=''
+          case "$EVENT_NAME" in
+            pull_request)
+              # The default checkout of a pull request is its merge commit,
+              # which the checks compare with the base: what would land.
+              [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ && "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "missing pull request commits"; exit 1; } ;;
+            release) tag="$RELEASE_TAG" ;;
+            push) tag="$REF_NAME" ;;
+          esac
+          if [[ -n "$tag" ]]; then
+            [[ "$tag" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ && "$tag" != *..* ]] || { echo "unexpected tag name"; exit 1; }
+            ref="refs/tags/$tag"
+          fi
+          {
+            echo "tag=$tag"
+            echo "ref=$ref"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Checkout the plugin
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ steps.inputs.outputs.ref }}
+          path: plugin
+          # The semver gate compares with the previous release tag.
+          fetch-depth: 0
+
+      - name: Checkout the shared scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: Cacti/.github
+          ref: ${{ inputs.workflow_ref }}
+          persist-credentials: false
+          path: shared
+          sparse-checkout: |
+            scripts
+
+      # The plugin is read through git, never executed: no dependency install,
+      # hooks or diff drivers from the plugin repository.
+      - name: Lint INFO, PHP floors, CHANGELOG and README
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PLUGIN_INFO: ${{ inputs.plugin_info }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          TAG: ${{ steps.inputs.outputs.tag }}
+        run: |
+          set -euo pipefail
+          mkdir release-checks
+          args=(--plugin plugin --info "$PLUGIN_INFO" --out release-checks/lint.json)
+          [[ -z "$BASE_SHA" ]] || args+=(--base "$BASE_SHA")
+          [[ -z "$TAG" ]] || args+=(--tag "$TAG")
+          python3 -P -m scripts.plugin_release lint "${args[@]}"
+
+      - name: Check the version bump
+        env:
+          PLUGIN_INFO: ${{ inputs.plugin_info }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          TAG: ${{ steps.inputs.outputs.tag }}
+          LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+        run: |
+          set -euo pipefail
+          args=(--plugin plugin --info "$PLUGIN_INFO" --out release-checks/semver.json --labels "${LABELS:-[]}")
+          [[ -z "$BASE_SHA" ]] || args+=(--base "$BASE_SHA")
+          [[ -z "$TAG" ]] || args+=(--tag "$TAG")
+          python3 -P -m scripts.plugin_release semver "${args[@]}"
+
+      - name: Combine the reports
+        id: report
+        run: |
+          set -euo pipefail
+          report=$(jq -c -s '{findings: (map(.findings) | add), semver: (.[1].semver // {})}' \
+            release-checks/lint.json release-checks/semver.json | base64 -w0)
+          echo "report=$report" >> "$GITHUB_OUTPUT"
+
+  # Only this job holds a token that can write, and it never checks out or
+  # reads the plugin repository: it posts the report the read-only job built.
+  report:
+    name: report
+    needs: checks
+    if: ${{ !cancelled() && needs.checks.result != 'skipped' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      pull-requests: write   # one advisory comment, updated in place
+      issues: write          # one issue for a published release with findings
+    concurrency:
+      group: plugin-release-report-${{ github.repository }}-${{ github.event.pull_request.number || github.ref }}
+      cancel-in-progress: true
+    env:
+      PYTHONPATH: ${{ github.workspace }}/shared
+
+    steps:
+      - name: Checkout the shared scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: Cacti/.github
+          ref: ${{ inputs.workflow_ref }}
+          persist-credentials: false
+          path: shared
+          sparse-checkout: |
+            scripts
+
+      - name: Report
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          REPORT_B64: ${{ needs.checks.outputs.report }}
+          MODE: ${{ inputs.mode }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          RELEASE_TAG: ${{ github.event.release.tag_name || (github.ref_type == 'tag' && github.ref_name || '') }}
+        run: |
+          set -euo pipefail
+          [[ "$MODE" == advisory || "$MODE" == blocking ]] || { echo "mode must be advisory or blocking"; exit 1; }
+          python3 -P -m scripts.plugin_release publish --mode "$MODE"
