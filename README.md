@@ -19,3 +19,10 @@ uses: Cacti/.github/actions/setup-php-composer@<commit-sha> # main
 Dependabot's `github-actions` ecosystem updates these pins in the calling
 repository. `.github/dependabot.yml` here shows the pattern, including the
 `directories` entry that composite actions need.
+
+## Community health files
+
+`CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `SUPPORT.md`, `SECURITY.md`,
+`.github/PULL_REQUEST_TEMPLATE.md` and `.github/ISSUE_TEMPLATE/config.yml` are
+the defaults for every Cacti repository that has no file of its own;
+`profile/README.md` is the organization's profile page.
