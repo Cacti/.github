@@ -8,6 +8,7 @@ Copyright (C) 2004-2026 The Cacti Group. GPL-2.0-or-later.
 """
 from __future__ import annotations
 
+from email.message import Message
 import hashlib
 import importlib.util
 import io
@@ -81,8 +82,8 @@ class FakeResponse(io.BytesIO):
     def __enter__(self):
         return self
 
-    def __exit__(self, *args):
-        return False
+    def __exit__(self, *args) -> None:
+        return None
 
 
 def api_reply(text: str) -> bytes:
@@ -226,7 +227,7 @@ class DependencyReviewTest(unittest.TestCase):
         def opener(url, timeout):
             calls.append(url)
             if "/console/" in url:
-                raise urllib.error.HTTPError(url, 404, "nf", {}, io.BytesIO(b""))
+                raise urllib.error.HTTPError(url, 404, "nf", Message(), io.BytesIO(b""))
             return FakeResponse(json.dumps({"result": {"name": "symfony", "releases": [
                 {"name": "7.4", "isEol": False, "eolFrom": "2029-11-30", "latest": {"name": "7.4.2"}, "extra": "x"}]}}).encode())
 
