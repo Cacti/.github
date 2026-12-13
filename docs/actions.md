@@ -103,7 +103,8 @@ request, because the pin must name a commit that is already on `main`:
 3. Callers pick it up when they move their own `plugin-ci.yml` pin.
 
 `tests/action-pins.sh` fails when the pins differ from each other, are not
-full SHAs, or name a commit that is not an ancestor of `HEAD`. It warns, but
+full SHAs, name a commit that is not on `main` (the pull request base in
+CI), or name an action that does not exist at that commit. It warns, but
 does not fail, while `actions/` has changed since the pinned commit.
 
 ## Tests

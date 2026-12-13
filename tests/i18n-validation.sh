@@ -82,7 +82,9 @@ if xargs -0 -a /dev/null true 2> /dev/null; then
 	EOF
 	chmod +x "$tmp/bin/msgfmt"
 	(cd "$repo" && env -i PATH="$tmp/bin:$PATH" MSGFMT_CALLS="$tmp/calls" CHANGED="$list" bash -e -c "$msgfmt_run") || fail 'the msgfmt step failed'
-	grep -qE '^[0-9]+:locales/po/pt BR\.po$' "$tmp/calls" || fail "msgfmt did not get the spaced name as one argument: $(cat "$tmp/calls" 2> /dev/null)"
+	# Six arguments: -c -v -o /dev/null -- and one catalog. One catalog per
+	# call matters, since msgfmt merges several catalogs into one.
+	grep -qx '6:locales/po/pt BR.po' "$tmp/calls" || fail "msgfmt did not get the spaced name as one argument: $(cat "$tmp/calls" 2> /dev/null)"
 
 	# The audit takes every catalog in one call; a repository copy of
 	# audit_po.py takes precedence, so a stand-in records its arguments.

@@ -69,14 +69,16 @@ jobs:
         if: steps.lockfiles.outputs.osv != '0'
         run: |
           set -euo pipefail
+          # The workspace is mounted at its own path, so the file URIs in the
+          # SARIF match the checkout and code scanning can link each alert.
           args=()
           while IFS= read -r -d '' lock; do
-            args+=(--lockfile "/src/$lock")
+            args+=(--lockfile "$PWD/$lock")
           done < "$RUNNER_TEMP/osv-locks"
           out=$(mktemp -d "$RUNNER_TEMP/osv.XXXXXX")
           chmod 777 "$out"
           status=0
-          docker run --rm -v "$PWD:/src:ro" -v "$out:/out" -w /src \
+          docker run --rm -v "$PWD:$PWD:ro" -v "$out:/out" -w "$PWD" \
             ghcr.io/google/osv-scanner:v2.7.1@sha256:a70ffffc2bfd33482953e5d6b64c6fcdb30239717a07b0f0d3ab2859ce3e4cde \
             scan source --format sarif --output-file /out/results.sarif "${args[@]}" || status=$?
           # 1 means vulnerabilities were found, which is what the upload

@@ -20,7 +20,12 @@ The job:
 4. Runs `ghcr.io/google/osv-scanner:v2.7.1`, pinned by digest, with
    `--format sarif`. Found vulnerabilities do not fail this job; they are what
    it uploads. `supply-chain.yml` is the check that fails on them.
-5. Uploads the SARIF file with `github/codeql-action/upload-sarif`.
+5. Uploads the SARIF file with `github/codeql-action/upload-sarif`. The
+   workspace is mounted into the scanner at its own path, so the file
+   locations in the SARIF match the checkout.
+
+When no lockfile is left, or none lists any packages, nothing is uploaded
+and earlier alerts stay open until they are dismissed.
 
 The workflow declares `permissions: contents: read`; only its job adds
 `security-events: write`. The job is skipped for pull requests from forks,
