@@ -9,7 +9,7 @@
 
 # AI security review of a pull request, ported from Cacti core's
 # security-review workflow: one comment that starts with a DECISION line, and
-# a failed job when the decision is BLOCK PR. See docs/ai-review.md.
+# a failed job when the decision is BLOCK PR. See docs/ai-security-review.md.
 #
 # Call it from a pull_request workflow. Pull requests from forks get no
 # secrets there, so they are skipped; without ANTHROPIC_API_KEY the job

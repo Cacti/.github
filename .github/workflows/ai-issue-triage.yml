@@ -14,7 +14,7 @@
 # the repository's private vulnerability reporting. It never closes or
 # assigns an issue and never posts model-written text. Issues from owners,
 # members and collaborators are skipped, and without ANTHROPIC_API_KEY the
-# job skips. See docs/ai-review.md.
+# job skips. See docs/ai-issue-triage.md.
 
 name: Reusable AI Issue Triage
 

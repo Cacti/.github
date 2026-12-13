@@ -10,7 +10,7 @@
 # Advisory AI review of a Dependabot pull request, ported from Cacti core's
 # ai-dependency-review workflow: one comment that starts with VERDICT: OK,
 # CHECK or RISKY. It never fails, so it cannot block a merge. See
-# docs/ai-review.md.
+# docs/ai-dependency-review.md.
 #
 # Pull requests opened by Dependabot read secrets from the Dependabot secret
 # store, not from Actions secrets: the caller's ANTHROPIC_API_KEY must be a
