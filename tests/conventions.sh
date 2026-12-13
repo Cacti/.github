@@ -27,11 +27,13 @@ for workflow in "${workflows[@]}"; do
 	[ -f "$root/tests/$name.sh" ] || fail "$file has no tests/$name.sh"
 done
 
-for action in "$root"/actions/*/; do
+actions=("$root"/actions/*/)
+[ "${#actions[@]}" -gt 0 ] || fail 'no composite actions found'
+for action in "${actions[@]}"; do
 	name=$(basename "$action")
 	[ -f "$action/action.yml" ] || fail "actions/$name has no action.yml"
 	grep -qx -- "## \`$name\`" "$root/docs/actions.md" || fail "docs/actions.md has no ## \`$name\` section"
-	grep -q -- "$name" "$root/tests/actions.sh" || fail "tests/actions.sh does not check actions/$name"
+	grep -qwF -- "$name" "$root/tests/actions.sh" || fail "tests/actions.sh does not check actions/$name"
 done
 
 if [ "$failures" -gt 0 ]; then
