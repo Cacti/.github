@@ -15,7 +15,7 @@ Fixes #
 
 ## Checklist
 
-- [ ] Every commit is signed off (`git commit -s`).
+- [ ] Commits are signed off (`git commit -s`).
 - [ ] The repository's checks pass locally (for example `php -l`, php-cs-fixer, PHPStan and the tests, where configured).
 - [ ] Tests cover the change, where practical.
 - [ ] The changelog is updated as the repository expects (in Cacti core `develop`, a `changelog.d/` fragment).

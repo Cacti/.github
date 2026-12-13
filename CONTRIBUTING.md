@@ -15,12 +15,12 @@ Follow [SECURITY.md](https://github.com/Cacti/.github/blob/main/SECURITY.md).
   implements an issue, reference it in the description, for example
   `Fixes #1234`.
 - In Cacti core, `develop` is the development branch and `1.2.x` the
-  maintenance branch. Plugins usually take changes on their default branch.
+  maintenance branch. In a plugin, target the repository's default branch.
 
 ## Sign-off
 
-Sign off every commit with the Developer Certificate of Origin
-(<https://developercertificate.org/>):
+Cacti development uses Developer Certificate of Origin sign-off
+(<https://developercertificate.org/>). Sign off your commits:
 
 ```sh
 git commit -s
@@ -31,7 +31,7 @@ under the project's license.
 
 ## Coding style
 
-PHP code follows the php-cs-fixer configuration of Cacti core
+PHP code follows the php-cs-fixer configuration of Cacti core `develop`
 (`.php-cs-fixer.php`), which among other rules uses:
 
 - tabs for indentation;
@@ -39,11 +39,12 @@ PHP code follows the php-cs-fixer configuration of Cacti core
 - short array syntax, `[]`.
 
 Before opening a pull request, run what the repository's CI runs. In Cacti
-core, `composer check` runs all of it, including `composer lint` (PHP syntax),
+core `develop`, `composer check` runs all of it, including `composer lint` (PHP syntax),
 `composer phpstan` (PHPStan), `composer php-cs-fixer` (formatting, without
 changes; `composer php-cs-fixit` applies them) and `composer test`; see its
 [CONTRIBUTING.md](https://github.com/Cacti/cacti/blob/develop/CONTRIBUTING.md).
-In a plugin, run `php -l` on changed files and its own tests.
+On core `1.2.x` and in a plugin, run `php -l` on the changed files and the
+repository's own tests.
 
 Add or update tests for bug fixes and new behaviour.
 
