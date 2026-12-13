@@ -1,0 +1,9 @@
+# Default for every Cacti repository without its own .github/ISSUE_TEMPLATE.
+blank_issues_enabled: true
+contact_links:
+  - name: Report a security vulnerability
+    url: https://github.com/Cacti/.github/blob/main/SECURITY.md
+    about: Report security issues privately, through the affected repository's Security tab (Report a vulnerability) or developers@cacti.net, not in a public issue.
+  - name: Ask a question or get help
+    url: https://forums.cacti.net/
+    about: Installation, configuration and usage questions go to the Cacti forums.

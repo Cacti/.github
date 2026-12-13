@@ -63,7 +63,7 @@ on:
         required: false
         default: 100
       coverage_unmeasured:
-        description: 'Newline-separated plugin files a unit process cannot load, exempt from the coverage report'
+        description: 'Newline-separated plugin files a unit process cannot load, exempt from the coverage report; merged with the entries of .github/coverage-unmeasured.txt in the plugin when that file exists'
         type: string
         required: false
         default: ''
@@ -464,6 +464,50 @@ jobs:
           export CACTI_TEST_AUTOLOAD
           bash -euo pipefail -c "$TEST_COMMAND"
 
+      # Entry points and CLI scripts cannot be loaded by a unit process, so they
+      # never appear in the coverage report. A plugin lists them in
+      # .github/coverage-unmeasured.txt: one path or glob per line, relative to
+      # the plugin root, with blank lines and # comments ignored. The file is
+      # merged with the coverage_unmeasured input. Entries are only ever matched
+      # against file names, never executed; absolute paths and .. are rejected.
+      - name: Read the unmeasured file list
+        if: github.event_name == 'pull_request'
+        working-directory: cacti/plugins/${{ inputs.plugin_dir }}
+        env:
+          COVERAGE_UNMEASURED: ${{ inputs.coverage_unmeasured }}
+        run: |
+          set -euo pipefail
+          list="$RUNNER_TEMP/coverage-unmeasured.list"
+          file=.github/coverage-unmeasured.txt
+          printf '%s\n' "$COVERAGE_UNMEASURED" | sed '/^[[:space:]]*$/d' > "$list"
+
+          if [ -L .github ] || [ -L "$file" ]; then
+            echo "$file must be a regular file, not a symbolic link"
+            exit 1
+          fi
+          if [ -f "$file" ]; then
+            shopt -s nullglob globstar
+            while IFS= read -r entry || [ -n "$entry" ]; do
+              entry="$(printf '%s' "$entry" | tr -d '\r' | sed -E 's/[[:space:]]+#.*$//; s/^[[:space:]]+//; s/[[:space:]]+$//')"
+              case "$entry" in '' | '#'*) continue ;; esac
+              [[ "$entry" =~ ^[A-Za-z0-9_.*?][A-Za-z0-9_./*?@+-]*$ && "$entry" != *..* && "$entry" != ./* && "$entry" != *//* && "$entry" != */./* && "$entry" != */ && "$entry" != . ]] || { echo "$file entries must be relative paths or globs inside the plugin directory: $entry"; exit 1; }
+              # The entry was validated as a relative glob; expansion is intended.
+              # shellcheck disable=SC2206
+              matches=($entry)
+              if [[ "$entry" == *[*?]* ]]; then
+                # Keep regular files only; this also drops directories and symlinks.
+                for match in "${matches[@]}"; do
+                  if [ -f "$match" ] && [ ! -L "$match" ]; then
+                    printf '%s\n' "$match" >> "$list"
+                  fi
+                done
+              else
+                printf '%s\n' "$entry" >> "$list"
+              fi
+            done < "$file"
+          fi
+          sort -u -o "$list" "$list"
+
       # Most of a plugin only runs inside a live Cacti, so whole-file coverage
       # says little. What is enforced is that a change covers the lines it adds.
       # The gate runs only for pull_request events. Under pull_request_target the
@@ -476,12 +520,11 @@ jobs:
         env:
           BASE_REF: ${{ github.event.pull_request.base.sha }}
           COVERAGE_THRESHOLD: ${{ inputs.coverage_threshold }}
-          COVERAGE_UNMEASURED: ${{ inputs.coverage_unmeasured }}
           EXTRA_COVERAGE: ${{ inputs.extra_coverage }}
         run: |
           set -euo pipefail
           git config --global --add safe.directory "$PWD"
-          mapfile -t unmeasured < <(printf '%s\n' "$COVERAGE_UNMEASURED" | sed '/^[[:space:]]*$/d')
+          mapfile -t unmeasured < "$RUNNER_TEMP/coverage-unmeasured.list"
           report="$CACTI_COVERAGE_CLOVER"
 
           mapfile -t patterns < <(printf '%s\n' "$EXTRA_COVERAGE" | sed '/^[[:space:]]*$/d')

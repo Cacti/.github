@@ -126,29 +126,31 @@ jobs:
             BASE="$PUSH_BEFORE"
           fi
 
-          changed="$RUNNER_TEMP/changed_po.txt"
+          # NUL-delimited, so a path with spaces or newlines stays one argument.
+          changed="$RUNNER_TEMP/changed_po.list"
           echo "list=$changed" >> "$GITHUB_OUTPUT"
+          count() { tr -cd '\0' | wc -c | tr -d ' '; }
 
           if [ -z "$BASE" ] || ! git cat-file -e "${BASE}^{commit}" 2>/dev/null; then
-            git show --name-only --diff-filter=d --format="" HEAD -- "$PO_GLOB" > "$changed"
-            POT_CHANGED=$(git show --name-only --diff-filter=d --format="" HEAD -- "$POT_PATH" | grep -c '.' || true)
+            git show -z --name-only --diff-filter=d --format="" HEAD -- "$PO_GLOB" > "$changed"
+            POT_CHANGED=$(git show -z --name-only --diff-filter=d --format="" HEAD -- "$POT_PATH" | count)
           else
-            git diff --name-only --diff-filter=d "$BASE" HEAD -- "$PO_GLOB" > "$changed"
-            POT_CHANGED=$(git diff --name-only --diff-filter=d "$BASE" HEAD -- "$POT_PATH" | grep -c '.' || true)
+            git diff -z --name-only --diff-filter=d "$BASE" HEAD -- "$PO_GLOB" > "$changed"
+            POT_CHANGED=$(git diff -z --name-only --diff-filter=d "$BASE" HEAD -- "$POT_PATH" | count)
             echo "base=$BASE" >> "$GITHUB_OUTPUT"
           fi
 
-          PO_COUNT=$(grep -c '.' "$changed" || true)
+          PO_COUNT=$(count < "$changed")
           echo "po_count=$PO_COUNT" >> "$GITHUB_OUTPUT"
           echo "pot_changed=$POT_CHANGED" >> "$GITHUB_OUTPUT"
           echo "Changed .po files ($PO_COUNT):"
-          cat "$changed"
+          tr '\0' '\n' < "$changed"
 
       - name: Run msgfmt syntax and format-string check
         if: inputs.run_po_audit && steps.changed.outputs.po_count != '0'
         env:
           CHANGED: ${{ steps.changed.outputs.list }}
-        run: xargs -a "$CHANGED" -I{} msgfmt -c -v -o /dev/null {}
+        run: xargs -0 -a "$CHANGED" -n1 msgfmt -c -v -o /dev/null --
 
       - name: Run msgcheck linter on changed .po entries
         if: inputs.run_po_audit && steps.changed.outputs.po_count != '0'
@@ -164,11 +166,11 @@ jobs:
             BASE_ARGS=(--base "$BASE")
           fi
           if [ -f tests/tools/run_msgcheck.py ]; then
-            xargs -a "$CHANGED" python3 tests/tools/run_msgcheck.py "${BASE_ARGS[@]}" --error-on-fuzzy --no-lines
+            xargs -0 -a "$CHANGED" python3 tests/tools/run_msgcheck.py "${BASE_ARGS[@]}" --error-on-fuzzy --no-lines
           elif [ -f .cacti-i18n-tools/tests/tools/run_msgcheck.py ]; then
-            xargs -a "$CHANGED" python3 .cacti-i18n-tools/tests/tools/run_msgcheck.py "${BASE_ARGS[@]}" --error-on-fuzzy --no-lines
+            xargs -0 -a "$CHANGED" python3 .cacti-i18n-tools/tests/tools/run_msgcheck.py "${BASE_ARGS[@]}" --error-on-fuzzy --no-lines
           else
-            xargs -a "$CHANGED" msgcheck --error-on-fuzzy --no-lines
+            xargs -0 -a "$CHANGED" msgcheck --error-on-fuzzy --no-lines
           fi
 
       - name: Run HTML and placeholder audit on changed .po entries
@@ -183,9 +185,9 @@ jobs:
             AUDIT_PO=".cacti-i18n-tools/tests/tools/audit_po.py"
           fi
           if [ -n "$BASE" ]; then
-            xargs -a "$CHANGED" python3 "$AUDIT_PO" --base "$BASE"
+            xargs -0 -a "$CHANGED" python3 "$AUDIT_PO" --base "$BASE"
           else
-            xargs -a "$CHANGED" python3 "$AUDIT_PO"
+            xargs -0 -a "$CHANGED" python3 "$AUDIT_PO"
           fi
 
       - name: Run source-string audit on changed .pot entries
