@@ -278,7 +278,7 @@ jobs:
         env:
           RESULT: ${{ needs.fast-checks.result }}
         run: |
-          echo "::error::The fast checks (PHP syntax and core stubs) did not pass: $RESULT"
+          echo "::error::The Fast checks jobs (inputs, PHP syntax, core stubs) did not pass ($RESULT); see them for the PHP version and file"
           exit 1
 
       - name: Validate inputs
@@ -344,9 +344,9 @@ jobs:
           ini='post_max_size=256M, max_execution_time=60, date.timezone=America/New_York'
           # Without pcov.directory, pcov collects only the first of src/, lib/
           # or app/ under the working directory, which is Cacti's lib/, so
-          # the plugin would have no coverage.
+          # the plugin would have no coverage. The gate reads plugin files only.
           if [ "$driver" = pcov ]; then
-            ini="$ini, pcov.directory=$GITHUB_WORKSPACE/cacti"
+            ini="$ini, pcov.directory=$GITHUB_WORKSPACE/cacti/plugins/$PLUGIN_DIR"
           fi
           {
             echo "coverage-driver=$driver"

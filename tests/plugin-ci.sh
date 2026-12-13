@@ -182,6 +182,22 @@ done
 [ "$(yq '[.jobs.*.steps[] | select(has("uses")) | select(.uses == "actions/checkout*") | select(.with.persist-credentials != false)] | length' "$workflow")" = 0 ] || fail 'a checkout keeps credentials'
 grep -q 'sudo -u www-data env PHP_CLI_SERVER_WORKERS=4 nohup php -S ' <(yq '.jobs.plugin-tests.steps[] | select(.name == "Serve Cacti for the end-to-end tests") | .run' "$workflow") || fail 'the end-to-end server does not set PHP_CLI_SERVER_WORKERS'
 
+# The guard must really stop the job, and the setup step must use the
+# driver and ini values that "Validate inputs" chose.
+stop=$(yq '.jobs.plugin-tests.steps[0]' "$workflow")
+grep -q 'exit 1' <<< "$(yq '.run' <<< "$stop")" || fail 'the stop step does not exit 1'
+[ "$(yq 'has("continue-on-error")' <<< "$stop")" = false ] || fail 'the stop step may continue on error'
+setup=$(yq '.jobs.plugin-tests.steps[] | select(.uses == "Cacti/.github/actions/setup-php-composer@*")' "$workflow")
+# shellcheck disable=SC2016
+[ "$(yq '.with.coverage' <<< "$setup")" = '${{ steps.inputs.outputs.coverage-driver }}' ] || fail 'setup-php-composer ignores the chosen coverage driver'
+# shellcheck disable=SC2016
+[ "$(yq '.with.ini-values' <<< "$setup")" = '${{ steps.inputs.outputs.ini-values }}' ] || fail 'setup-php-composer ignores the chosen ini values'
+[ "$(yq '.jobs.fast-checks.steps[0].name' "$workflow")" = 'Validate inputs' ] || fail 'fast-checks does not validate its inputs first'
+# shellcheck disable=SC2016
+[ "$(yq ".jobs.fast-checks.steps[] | select(.name == \"Check the plugin's PHP syntax\") | .run" "$workflow")" = $'set -euo pipefail\nfind . -path ./vendor -prune -o -type f -name \'*.php\' -print0 | xargs -0 -r -n1 php -l' ] || fail 'the PHP syntax check changed'
+# shellcheck disable=SC2016
+grep -q 'cacti-stubs.php" check "$CACTI_DIR" "${files\[@\]}"' <<< "$(yq ".jobs.fast-checks.steps[] | select(.name == \"Check the plugin's own core stubs\") | .run" "$workflow")" || fail 'the core stub check changed'
+
 fast_script=$(yq '.jobs.fast-checks.steps[] | select(.name == "Validate inputs") | .run' "$workflow")
 fast() {
 	env -i PATH="$PATH" GITHUB_OUTPUT=/dev/null PLUGIN_DIR=cycle CACTI_REF=1.2.x PHP_VERSION=8.4 TOOLS_REF=$sha \
@@ -206,7 +222,7 @@ driver_output() {
 }
 base_ini='post_max_size=256M, max_execution_time=60, date.timezone=America/New_York'
 [ "$(driver_output)" = "coverage-driver=xdebug|ini-values=$base_ini|" ] || fail "default driver: $(driver_output)"
-[ "$(driver_output COVERAGE_DRIVER=pcov)" = "coverage-driver=pcov|ini-values=$base_ini, pcov.directory=/w/cacti|" ] || fail "pcov driver: $(driver_output COVERAGE_DRIVER=pcov)"
+[ "$(driver_output COVERAGE_DRIVER=pcov)" = "coverage-driver=pcov|ini-values=$base_ini, pcov.directory=/w/cacti/plugins/cycle|" ] || fail "pcov driver: $(driver_output COVERAGE_DRIVER=pcov)"
 [ "$(driver_output COVERAGE_DRIVER=auto EVENT_NAME=pull_request)" = "coverage-driver=xdebug|ini-values=$base_ini|" ] || fail 'auto on a gated pull request is not xdebug'
 [[ "$(driver_output COVERAGE_DRIVER=auto EVENT_NAME=pull_request COVERAGE_THRESHOLD=0)" == coverage-driver=pcov* ]] || fail 'auto with threshold 0 is not pcov'
 [[ "$(driver_output COVERAGE_DRIVER=auto EVENT_NAME=push)" == coverage-driver=pcov* ]] || fail 'auto on a push is not pcov'
