@@ -29,7 +29,7 @@ import sys
 import tempfile
 import unittest
 import urllib.error
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
@@ -476,6 +476,34 @@ class PublishTest(unittest.TestCase):
         encoded = base64.b64encode(json.dumps(self.report).encode()).decode()
         with mock.patch.dict(os.environ, {"REPORT_B64": encoded}, clear=True), redirect_stdout(io.StringIO()):
             self.assertEqual(pr.main(["publish", "--mode", "blocking"]), 1)
+
+
+class CommandLineTest(RepoCase):
+    def test_rejects_option_like_revisions_and_outside_paths(self):
+        self.commit("compat/good")
+        repo = str(self.tmp)
+        for args in (
+            ["lint", "--plugin", repo, "--ref", "--output=/tmp/x"],
+            ["semver", "--plugin", repo, "--base", "HEAD..HEAD"],
+            ["lint", "--plugin", repo, "--tag", "-v1"],
+            ["lint", "--plugin", repo, "--info", "../INFO"],
+            ["lint", "--plugin", repo, "--info", "/etc/passwd"],
+            ["lint", "--plugin", repo, "--out", "/tmp/plugin-release.json"],
+            ["lint", "--plugin", str(self.tmp / "missing")],
+            ["publish", "--report", "/etc/passwd"],
+        ):
+            with self.subTest(args=args), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as raised:
+                pr.main(args)
+            self.assertEqual(raised.exception.code, 2)
+
+    def test_writes_the_report_inside_the_working_directory(self):
+        self.commit("compat/good")
+        cwd = os.getcwd()
+        self.addCleanup(os.chdir, cwd)
+        os.chdir(self.tmp)
+        with mock.patch.object(pr, "cacti_releases", return_value=RELEASES):
+            self.assertEqual(pr.main(["lint", "--plugin", ".", "--ref", "HEAD", "--out", "lint.json"]), 0)
+        self.assertIn("findings", json.loads((self.tmp / "lint.json").read_text()))
 
 
 if __name__ == "__main__":

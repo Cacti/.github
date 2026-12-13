@@ -1374,6 +1374,20 @@ def publish(report, env):
 # ---------------------------------------------------------------------------
 
 
+# Revisions and paths from the command line: a revision may not start with
+# "-" (git would read it as an option) or contain "..", which the script
+# builds itself; the INFO path stays inside the repository.
+REVISION = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/^~@-]*")
+REPO_PATH = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_./-]*")
+
+
+def working_file(path):
+    """Resolve a report path inside the working directory, or None."""
+    base = os.path.realpath(os.getcwd())
+    real = os.path.realpath(path)
+    return real if real.startswith(base + os.sep) else None
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Release checks for Cacti plugins.")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -1397,7 +1411,10 @@ def main(argv=None):
 
     if args.command == "publish":
         if args.report:
-            with open(args.report, encoding="utf-8") as handle:
+            report_path = working_file(args.report)
+            if report_path is None:
+                parser.error("--report must be a file inside the working directory")
+            with open(report_path, encoding="utf-8") as handle:
                 report = json.load(handle)
         elif os.environ.get("REPORT_B64"):
             report = json.loads(base64.b64decode(os.environ["REPORT_B64"]))
@@ -1407,8 +1424,19 @@ def main(argv=None):
         report["mode"] = args.mode
         return publish(report, os.environ)
 
-    if args.tag is not None and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]*", args.tag):
-        parser.error("--tag is not a tag name")
+    for option in ("ref", "base", "tag"):
+        value = getattr(args, option)
+        if value is not None and (not REVISION.fullmatch(value) or ".." in value):
+            parser.error(f"--{option} is not a revision name")
+    if not REPO_PATH.fullmatch(args.info) or ".." in args.info.split("/"):
+        parser.error("--info must be a relative path inside the repository")
+    if not os.path.isdir(args.plugin):
+        parser.error("--plugin must be a repository directory")
+    out_path = None
+    if args.out:
+        out_path = working_file(args.out)
+        if out_path is None:
+            parser.error("--out must be a file inside the working directory")
     tree = GitTree(args.plugin, args.ref)
     if args.command == "matrix":
         entries, note = matrix(tree, args.info, cacti_releases(token), args.fallback_php)
@@ -1426,8 +1454,8 @@ def main(argv=None):
         )
         result = {"findings": findings, "semver": summary}
     text = json.dumps(result, indent=2)
-    if args.out:
-        with open(args.out, "w", encoding="utf-8") as handle:
+    if out_path:
+        with open(out_path, "w", encoding="utf-8") as handle:
             handle.write(text + "\n")
     else:
         print(text)
