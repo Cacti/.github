@@ -1,0 +1,418 @@
+# +-------------------------------------------------------------------------+
+# | Copyright (C) 2004-2026 The Cacti Group                                 |
+# |                                                                         |
+# | This program is free software; you can redistribute it and/or           |
+# | modify it under the terms of the GNU General Public License             |
+# | as published by the Free Software Foundation; either version 2          |
+# | of the License, or (at your option) any later version.                  |
+# +-------------------------------------------------------------------------+
+"""Tests for scripts/plugin_release.py.
+
+The fixtures under tests/fixtures/plugin-release are trimmed copies of the
+plugin releases that motivated each check: a compat beyond the next Cacti
+release, wmi 2.0 (compat 1.1.4 with PHP 8.2) and npc 4.0 (compat 1.2.1 with
+PHP 8.2), floors stated in an INFO comment (flowview), composer.json
+(reportit) and the CHANGELOG (maint), the reportit 4.0 README, a patch
+release with features and a new table (intropage 5.0.1), breaking changes
+under a minor, and weathermap's 3.0 renumbered to 2.2. Each bad fixture has
+a corrected twin that must pass.
+"""
+
+import base64
+import io
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+import urllib.error
+from contextlib import redirect_stdout
+from pathlib import Path
+from unittest import mock
+
+REPO = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO))
+
+from scripts import plugin_release as pr  # noqa: E402
+
+FIXTURES = REPO / "tests" / "fixtures" / "plugin-release"
+RELEASES = ({pr.parse_version(v) for v in pr.PINNED_RELEASES}, (1, 2, 31), None)
+GIT_ENV = {"GIT_AUTHOR_NAME": "Test", "GIT_AUTHOR_EMAIL": "test@example.com",
+           "GIT_COMMITTER_NAME": "Test", "GIT_COMMITTER_EMAIL": "test@example.com",
+           "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+
+
+def run_git(repo, *args):
+    subprocess.run(["git", "-C", str(repo), "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false", *args],
+                   check=True, capture_output=True, env={**os.environ, **GIT_ENV})
+
+
+class RepoCase(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp)
+        run_git(self.tmp, "init", "-q", "-b", "main")
+
+    def commit(self, fixture, tag=None, message=None, trailer=None):
+        """Replace the work tree with a fixture directory and commit it."""
+        for child in self.tmp.iterdir():
+            if child.name != ".git":
+                shutil.rmtree(child) if child.is_dir() else child.unlink()
+        shutil.copytree(FIXTURES / fixture, self.tmp, dirs_exist_ok=True)
+        run_git(self.tmp, "add", "-A")
+        text = message or f"commit {fixture}"
+        if trailer:
+            text += f"\n\n{trailer}"
+        run_git(self.tmp, "commit", "-q", "--allow-empty", "-m", text)
+        if tag:
+            run_git(self.tmp, "tag", tag)
+        return subprocess.run(["git", "-C", str(self.tmp), "rev-parse", "HEAD"], capture_output=True,
+                              text=True, check=True).stdout.strip()
+
+    def lint(self, fixture, base=None, tag=None, releases=RELEASES):
+        self.commit(fixture)
+        base_tree = pr.GitTree(str(self.tmp), base) if base else None
+        return pr.lint(pr.GitTree(str(self.tmp), "HEAD"), "INFO", releases, base_tree, tag)
+
+
+def errors(found, check=None):
+    return [f for f in found if f["severity"] == pr.ERROR and (check is None or f["check"] == check)]
+
+
+def messages(found):
+    return "\n".join(f["message"] for f in found)
+
+
+class VersionTest(unittest.TestCase):
+    def test_parse_and_compare(self):
+        self.assertEqual(pr.parse_version("v5.0.1"), (5, 0, 1))
+        self.assertIsNone(pr.parse_version("5.0-beta"))
+        self.assertEqual(pr.vcmp((1, 0), (1, 0, 0)), 0)
+        self.assertEqual(pr.bump_level((5, 0), (5, 0, 1)), pr.PATCH)
+        self.assertEqual(pr.bump_level((5, 0, 1), (5, 1)), pr.MINOR)
+        self.assertEqual(pr.bump_level((2, 1), (3, 0)), pr.MAJOR)
+
+    def test_compat_floor_reads_both_forms(self):
+        self.assertEqual(pr.compat_floor("1.2.29"), ((1, 2, 29), False))
+        self.assertEqual(pr.compat_floor(">=1.2.24 <1.4"), ((1, 2, 24), True))
+        self.assertEqual(pr.compat_floor("1.2.x"), (None, False))
+
+    def test_php_table_maps_each_floor_to_the_first_supporting_release(self):
+        self.assertEqual(pr.php_first_cacti((8, 2))[1], (1, 2, 23))
+        self.assertEqual(pr.php_first_cacti((8, 6))[1], (1, 2, 31))
+        self.assertIsNone(pr.php_first_cacti((7, 2)))
+
+
+class FloorTextTest(unittest.TestCase):
+    def test_wrapped_list_item_and_test_suite_aside(self):
+        text = "* PHP 8.1 or later (the test suite needs PHP 8.2 or later)\n"
+        self.assertEqual([f[1] for f in pr.floor_statements(text)], [(8, 1)])
+
+    def test_cacti_floor_is_not_the_plugin_floor(self):
+        text = ("- PHP 8.0 or later for the plugin code. The Cacti release you run decides\n"
+                "  the PHP version you need: Cacti 1.2.32 refuses to start below PHP 8.2 and the\n"
+                "  Cacti development branch below PHP 8.3.\n")
+        self.assertEqual([f[1] for f in pr.floor_statements(text)], [(8, 0)])
+        self.assertEqual(pr.floor_statements("Cacti 1.2.32 requires PHP 8.2 at least.\n"), [])
+
+    def test_requires_with_cacti_first(self):
+        text = "Mactrack requires Cacti 1.2.29 or later and PHP 8.2 for its supported runtime and toolchain.\n"
+        self.assertEqual([f[1] for f in pr.floor_statements(text)], [(8, 2)])
+
+    def test_ci_matrix_and_fixes_are_not_floors(self):
+        for text in ("The continuous integration matrix tests PHP 8.2 and later.\n",
+                     "* issue: Fix PHP 8.2+ compatibility\n",
+                     "```\nphp 8.4 or later\n```\n"):
+            self.assertEqual(pr.floor_statements(text), [], text)
+
+    def test_guard_patterns(self):
+        self.assertEqual(pr.guard_floor("return ($version_id ?? PHP_VERSION_ID) >= 80100;")[0], (8, 1))
+        self.assertEqual(pr.guard_floor("if (version_compare(PHP_VERSION, '8.2', '<')) {")[0], (8, 2))
+        self.assertIsNone(pr.guard_floor("if (version_compare($config['cacti_version'], '1.2') < 0) {"))
+
+
+class CompatLintTest(RepoCase):
+    def test_compat_beyond_the_next_release_fails(self):
+        found = errors(self.lint("compat/bad"), "info")
+        self.assertEqual(len(found), 1)
+        self.assertIn("1.2.33 is beyond the next Cacti release", found[0]["message"])
+        self.assertEqual((found[0]["file"], found[0]["line"]), ("INFO", 12))
+
+    def test_compat_naming_the_next_release_is_a_notice(self):
+        found = [f for f in self.lint("compat/upcoming") if f["check"] == "info"]
+        self.assertEqual([f["severity"] for f in found], [pr.NOTICE])
+        self.assertIn("targets the next Cacti release", found[0]["message"])
+
+    def test_released_compat_passes(self):
+        self.assertEqual([f for f in self.lint("compat/good") if f["check"] == "info"], [])
+
+    def test_next_line_release_passes_and_beyond_fails(self):
+        self.assertIn((1, 3, 0), [pr.vkey(v)[:3] for v in pr.upcoming_releases((1, 2, 31))])
+        self.assertNotIn((1, 4, 0), [pr.vkey(v)[:3] for v in pr.upcoming_releases((1, 2, 31))])
+
+    def test_api_failure_falls_back_to_the_pinned_list_and_says_so(self):
+        with mock.patch.object(pr, "api_get", side_effect=urllib.error.URLError("offline")):
+            released, latest, note = pr.cacti_releases(None)
+        self.assertEqual(latest, pr.parse_version(pr.PINNED_LATEST))
+        self.assertIn((1, 2, 29), released)
+        self.assertIn("pinned list", note)
+        found = self.lint("compat/good", releases=(released, latest, note))
+        self.assertTrue(any(f["severity"] == pr.WARNING and "pinned list" in f["message"] for f in found))
+
+    def test_api_answer_is_used(self):
+        answers = {"releases/latest": {"tag_name": "release/1.2.32"},
+                   "matching-refs": [{"ref": "refs/tags/release/1.2.31"}, {"ref": "refs/tags/release/1.2.32"},
+                                     {"ref": "refs/tags/release/1.2.0-beta1"}]}
+        with mock.patch.object(pr, "api_get", side_effect=lambda url, token: next(v for k, v in answers.items() if k in url)):
+            released, latest, note = pr.cacti_releases("token")
+        self.assertEqual((latest, note), ((1, 2, 32), None))
+        self.assertIn((1, 2, 32), released)
+
+
+class PhpLintTest(RepoCase):
+    def test_wmi_compat_older_than_its_php_floor(self):
+        found = errors(self.lint("wmi/bad"), "php")
+        self.assertEqual(len(found), 1)
+        self.assertIn("compat 1.1.4 admits Cacti releases that do not run on PHP 8.2", found[0]["message"])
+        self.assertIn("first Cacti release supporting PHP 8.2 is 1.2.23", found[0]["message"])
+        self.assertEqual(errors(self.lint("wmi/good")), [])
+
+    def test_npc_floor_unenforced_and_older_compat(self):
+        found = self.lint("npc/bad")
+        text = messages(errors(found, "php"))
+        self.assertIn("README (README.md:7) sets a PHP 8.2 floor, but setup.php does not enforce it", text)
+        self.assertIn("compat 1.2.1 admits Cacti releases that do not run on PHP 8.2", text)
+        self.assertTrue(any(f["severity"] == pr.NOTICE and "add php = 8.2 to INFO" in f["message"] for f in found))
+        self.assertEqual(errors(self.lint("npc/good")), [])
+
+    def test_floor_in_each_source_needs_a_guard(self):
+        for case, origin in (("flowview", "INFO comment (INFO:13)"),
+                             ("reportit", "composer.json require.php (composer.json:6)"),
+                             ("maint", "CHANGELOG (CHANGELOG.md:6)")):
+            with self.subTest(case=case):
+                found = errors(self.lint(f"{case}/bad"), "php")
+                self.assertEqual(len(found), 1, messages(found))
+                self.assertIn(f"{origin} sets a PHP", found[0]["message"])
+                self.assertEqual(found[0]["file"], "setup.php")
+                self.assertEqual(errors(self.lint(f"{case}/good"), "php"), [])
+
+    def test_test_suite_aside_is_not_a_second_floor(self):
+        self.assertEqual(errors(self.lint("restapi/good")), [])
+
+    def test_floors_that_disagree(self):
+        self.commit("restapi/good")
+        readme = self.tmp / "README.md"
+        readme.write_text(readme.read_text() + "\nThe plugin requires PHP 8.2 or later.\n")
+        run_git(self.tmp, "commit", "-qam", "disagree")
+        found = errors(pr.lint(pr.GitTree(str(self.tmp), "HEAD"), "INFO", RELEASES), "php")
+        self.assertIn("The stated PHP floors disagree", messages(found))
+        self.assertIn("README states PHP 8.2, but INFO php is 8.1", messages(found))
+
+    def test_guard_that_disagrees_with_the_floor(self):
+        self.commit("npc/good")
+        setup = self.tmp / "setup.php"
+        setup.write_text(setup.read_text().replace("80200", "80100"))
+        run_git(self.tmp, "commit", "-qam", "guard")
+        found = errors(pr.lint(pr.GitTree(str(self.tmp), "HEAD"), "INFO", RELEASES), "php")
+        self.assertIn("setup.php enforces PHP 8.1, but the stated floor is 8.2", messages(found))
+
+
+class HistoryLintTest(RepoCase):
+    def test_readme_claims_another_version(self):
+        found = errors(self.lint("readme/bad"), "readme")
+        self.assertEqual([f["line"] for f in found], [7, 11])
+        self.assertIn("source branch row says version 1.8.3", found[0]["message"])
+        self.assertIn('"the 3.0 development branch"', found[1]["message"])
+        self.assertEqual(errors(self.lint("readme/good")), [])
+
+    def test_version_bump_without_a_changelog_section(self):
+        base = self.commit("flowview/good")
+        info = self.tmp / "INFO"
+        info.write_text(info.read_text().replace("version = 5.1.1", "version = 5.1.2"))
+        run_git(self.tmp, "commit", "-qam", "bump")
+        found = pr.lint(pr.GitTree(str(self.tmp), "HEAD"), "INFO", RELEASES, pr.GitTree(str(self.tmp), base))
+        self.assertIn("CHANGELOG.md has no section for version 5.1.2", messages(errors(found, "changelog")))
+
+    def test_history_checks_skip_without_a_version_change(self):
+        base = self.commit("readme/bad")
+        self.assertEqual(errors(self.lint("readme/bad", base=base), "readme"), [])
+
+    def test_tag_must_match_info(self):
+        self.assertIn("Tag v1.2 does not match INFO version 1.3", messages(errors(self.lint("compat/good", tag="v1.2"))))
+        self.assertEqual(errors(self.lint("compat/good", tag="v1.3.0"), "version"), [])
+
+
+class SemverTest(RepoCase):
+    def test_patch_release_with_features_and_a_new_table(self):
+        self.commit("patch-features/base", tag="v5.0")
+        self.commit("patch-features/bad")
+        found, summary = pr.semver(str(self.tmp), "INFO")
+        self.assertEqual((summary["bump"], summary["required"]), ("patch", "minor"))
+        text = messages(errors(found))
+        self.assertIn("CHANGELOG lists a feature: * feature#513", text)
+        self.assertIn("CHANGELOG lists a feature: * feature#516", text)
+        self.assertIn("adds table plugin_intropage_panel_render_cache", text)
+        self.assertNotIn("removes or renames schema", text)
+        feature = next(f for f in found if "feature#513" in f["message"])
+        self.assertEqual((feature["file"], feature["line"]), ("CHANGELOG.md", 6))
+
+    def test_minor_release_with_the_same_changes_passes(self):
+        self.commit("patch-features/base", tag="v5.0")
+        self.commit("patch-features/good")
+        found, summary = pr.semver(str(self.tmp), "INFO")
+        self.assertEqual(errors(found), [])
+        self.assertEqual(summary["required"], "minor")
+
+    def test_breaking_changes_under_a_minor(self):
+        self.commit("breaking/base", tag="v2.1")
+        self.commit("breaking/bad")
+        found, summary = pr.semver(str(self.tmp), "INFO")
+        self.assertEqual(summary["required"], "major")
+        text = messages(errors(found))
+        for expected in ("removes realm 'Plugin -> Weathermap: Configure/Manage'",
+                         "removes setting weathermap_render_period",
+                         "deletes lib/poller-output.php, registered for the poller_output hook",
+                         "deletes cli/rebuild.php, a command line entry point",
+                         "removes template templates/Weathermap_Status.xml",
+                         "upgrade code removes or renames schema: db_execute('ALTER TABLE weathermap_maps DROP COLUMN"):
+            self.assertIn(expected, text)
+        self.assertNotIn("DROP TABLE IF EXISTS weathermap_maps", text)
+        drop = next(f for f in found if "DROP COLUMN" in f["message"])
+        self.assertEqual((drop["file"], drop["line"]), ("setup.php", 37))
+
+    def test_major_release_with_the_same_changes_passes(self):
+        self.commit("breaking/base", tag="v2.1")
+        self.commit("breaking/good")
+        self.assertEqual(errors(pr.semver(str(self.tmp), "INFO")[0]), [])
+
+    def test_commit_trailer_override(self):
+        self.commit("breaking/base", tag="v2.1")
+        self.commit("breaking/bad", trailer="Semver-Override: config changes only affect unsupported map files")
+        found, summary = pr.semver(str(self.tmp), "INFO")
+        self.assertEqual(errors(found), [])
+        self.assertTrue(found and all(f["severity"] == pr.NOTICE for f in found))
+        self.assertIn("Semver-Override: config changes only affect unsupported map files", summary["override"][0])
+
+    def test_label_override(self):
+        self.commit("breaking/base", tag="v2.1")
+        self.commit("breaking/bad")
+        found, summary = pr.semver(str(self.tmp), "INFO", labels=["semver-override"])
+        self.assertEqual(errors(found), [])
+        self.assertEqual(summary["override"], ["pull request label 'semver-override'"])
+
+    def test_release_prepared_as_a_major_and_renumbered(self):
+        self.commit("renumbered/base", tag="v2.1")
+        self.commit("renumbered/prepared", message="release: prepare Weathermap 3.0 (#405)")
+        self.commit("renumbered/bad", message="release: version the pending release as 2.2 instead of 3.0 (#406)")
+        found = errors(pr.semver(str(self.tmp), "INFO", tag="v2.2")[0])
+        self.assertEqual(len(found), 1)
+        self.assertIn("INFO version was 3.0 at", found[0]["message"])
+        self.assertIn("prepare Weathermap 3.0 (#405)", found[0]["message"])
+
+    def test_release_kept_at_the_prepared_major_passes(self):
+        self.commit("renumbered/base", tag="v2.1")
+        self.commit("renumbered/prepared")
+        self.commit("renumbered/good")
+        self.assertEqual(errors(pr.semver(str(self.tmp), "INFO")[0]), [])
+
+    def test_pull_request_without_a_version_change_skips(self):
+        self.commit("patch-features/base", tag="v5.0")
+        base = self.commit("patch-features/base", message="docs")
+        found, summary = pr.semver(str(self.tmp), "INFO", base=base)
+        self.assertEqual(found, [])
+        self.assertIn("unchanged", summary["skipped"])
+
+    def test_version_lower_than_a_release_and_gaps(self):
+        self.commit("patch-features/base", tag="v4.0")
+        self.commit("patch-features/base", tag="v5.0.4")
+        self.commit("patch-features/bad")
+        self.assertIn("lower than the released v5.0.4", messages(errors(pr.semver(str(self.tmp), "INFO")[0])))
+
+    def test_version_gap_warns(self):
+        self.commit("patch-features/base", tag="v1.1.4")
+        self.commit("readme/good")
+        found, _ = pr.semver(str(self.tmp), "INFO")
+        self.assertIn("Version 4.0 skips major version 2 to 3 after v1.1.4",
+                      messages([f for f in found if f["severity"] == pr.WARNING]))
+
+
+class MatrixTest(RepoCase):
+    def matrix(self, fixture):
+        self.commit(fixture)
+        return pr.matrix(pr.GitTree(str(self.tmp), "HEAD"), "INFO", RELEASES, "8.2")[0]
+
+    def test_oldest_compat_and_latest_on_the_floor(self):
+        entries = self.matrix("flowview/good")
+        self.assertEqual([(e["cacti_ref"], e["php"], e["error"]) for e in entries],
+                         [("release/1.2.29", "8.1", ""), ("release/1.2.31", "8.1", "")])
+
+    def test_upcoming_compat_installs_from_its_branch(self):
+        self.assertEqual(self.matrix("compat/upcoming")[0]["cacti_ref"], "1.2.x")
+
+    def test_compat_before_the_cli_installer_cannot_run(self):
+        entries = self.matrix("wmi/bad")
+        self.assertIn("predates Cacti 1.2.0", entries[0]["error"])
+        self.assertEqual(entries[1]["cacti_ref"], "release/1.2.31")
+
+    def test_compat_beyond_the_next_release_cannot_run(self):
+        self.assertIn("beyond the next Cacti release", self.matrix("compat/bad")[0]["error"])
+
+
+class PublishTest(unittest.TestCase):
+    report = {"findings": [
+        pr.finding("semver", pr.ERROR, "CHANGELOG lists a feature: `x` | @someone", "CHANGELOG.md", 6),
+        pr.finding("php", pr.NOTICE, "add php = 8.2 to INFO", "INFO")],
+        "semver": {"new": "5.0.1", "previous": "v5.0", "bump": "patch", "required": "minor"}}
+
+    def run_publish(self, mode, env=None):
+        summary = Path(tempfile.mkstemp()[1])
+        self.addCleanup(summary.unlink)
+        out = io.StringIO()
+        with redirect_stdout(out):
+            status = pr.publish({**self.report, "mode": mode}, {"GITHUB_STEP_SUMMARY": str(summary), **(env or {})})
+        return status, out.getvalue(), summary.read_text()
+
+    def test_advisory_reports_without_failing(self):
+        status, out, summary = self.run_publish("advisory")
+        self.assertEqual(status, 0)
+        self.assertIn("::warning file=CHANGELOG.md,line=6::", out)
+        self.assertIn("a patch bump; the changes need at least minor", summary)
+        self.assertNotIn("`x`", summary)
+        self.assertIn("\\|", summary)
+        self.assertIn("&#64;someone", summary)
+
+    def test_blocking_fails_on_an_error(self):
+        status, out, _ = self.run_publish("blocking")
+        self.assertEqual(status, 1)
+        self.assertIn("::error file=CHANGELOG.md,line=6::", out)
+
+    def test_read_only_token_still_reports(self):
+        with mock.patch.object(pr, "api_send", side_effect=urllib.error.HTTPError("u", 403, "Forbidden", None, None)):
+            status, out, _ = self.run_publish("advisory", {"GITHUB_TOKEN": "t", "GITHUB_REPOSITORY": "Cacti/plugin_x",
+                                                           "PR_NUMBER": "7"})
+        self.assertEqual(status, 0)
+        self.assertIn("Could not comment", out)
+
+    def test_release_with_findings_opens_an_issue(self):
+        calls = []
+
+        def fake(method, url, token, body=None):
+            calls.append((method, url, body))
+            return []
+        with mock.patch.object(pr, "api_send", side_effect=fake):
+            self.run_publish("advisory", {"GITHUB_TOKEN": "t", "GITHUB_REPOSITORY": "Cacti/plugin_x",
+                                          "RELEASE_TAG": "v5.0.1"})
+        self.assertEqual(calls[-1][0], "POST")
+        self.assertTrue(calls[-1][1].endswith("/repos/Cacti/plugin_x/issues"))
+        self.assertEqual(calls[-1][2]["title"], "Release checks for v5.0.1")
+
+    def test_main_reads_the_encoded_report(self):
+        encoded = base64.b64encode(json.dumps(self.report).encode()).decode()
+        with mock.patch.dict(os.environ, {"REPORT_B64": encoded}, clear=True), redirect_stdout(io.StringIO()):
+            self.assertEqual(pr.main(["publish", "--mode", "blocking"]), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()
