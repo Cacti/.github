@@ -57,7 +57,7 @@ PHP setup, the database and the Cacti install use the composite actions in
 | `test_command` | string | Pest with the plugin's `phpunit.xml` | Run from the Cacti directory. It writes Clover coverage to `$CACTI_COVERAGE_CLOVER`. `BASE_REF` holds the pull request base SHA. |
 | `coverage_threshold` | number | `100` | Minimum percentage of changed PHP lines a pull request must cover. |
 | `extra_coverage` | string | `''` | Newline-separated Clover files or globs, relative to the plugin directory, merged into the coverage report that the changed-line gate reads. Counts of a line that appears in more than one report are added. A pattern that matches no file fails the gate; the gate runs on pull requests only. |
-| `coverage_unmeasured` | string | `''` | Newline-separated plugin files a unit process cannot load, exempt from the coverage report. |
+| `coverage_unmeasured` | string | `''` | Newline-separated plugin files a unit process cannot load, exempt from the coverage report. Merged with `.github/coverage-unmeasured.txt` when the plugin has one; see [Unmeasured files](#unmeasured-files). |
 | `e2e_prefix` | string | `''` | Also export `CACTI_E2E_*` as `<prefix>_E2E_*`, for example `MAINT`. |
 | `stub_check_files` | string | `''` | Newline-separated plugin files of hand-written core stubs to check against the installed Cacti. |
 | `plugin_checks` | string | `''` | Shell commands run in the plugin directory after it is installed, before the tests. `BASE_REF` holds the pull request base SHA. |
@@ -70,6 +70,23 @@ PHP setup, the database and the Cacti install use the composite actions in
 | `extra_php_extensions` | string | `''` | Comma-separated extensions added to `intl, mysql, gd, ldap, gmp, xml, curl, json, mbstring, snmp`. |
 | `extra_apt_packages` | string | `''` | Space-separated Ubuntu packages added to the base set. |
 | `required_plugins` | string | `''` | Space-separated `name@ref` list, where `ref` is a branch, tag or full commit SHA. Each `Cacti/plugin_<name>` is checked out at `ref` and installed before the plugin; it gets no Composer install of its own. |
+
+## Unmeasured files
+
+The changed-line gate fails a pull request when a changed production file is missing from the coverage report. Entry-point pages and CLI scripts cannot be loaded by a unit process, so a plugin lists them in `.github/coverage-unmeasured.txt` instead of in every caller workflow:
+
+```text
+# One path or glob per line, relative to the plugin root.
+poller_thold.php
+cli/*.php
+setup.php  # trailing comments are allowed
+```
+
+- Blank lines and `#` comments are ignored.
+- Globs (`*`, `?`, `**`) are expanded against the plugin checkout and keep regular files only; a glob that matches nothing adds nothing.
+- Entries must be clean relative paths: no `..`, no leading `./`, no `//`, `/./` or trailing `/`. Any other entry, such as an absolute path or one with spaces or shell characters, fails the job. Entries are matched against file names only and are never executed. Neither the file nor `.github` may be a symbolic link.
+- The entries are merged with the `coverage_unmeasured` input, which keeps working unchanged.
+- The file is read from the pull request's own checkout, so changing it needs the same review as changing the caller workflow; a `CODEOWNERS` entry for it is advisable.
 
 ## Caller example
 
