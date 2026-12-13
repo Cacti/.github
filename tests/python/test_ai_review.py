@@ -450,7 +450,7 @@ class SecurityReviewInputTest(unittest.TestCase):
 
     def status(self, tmp: str, **values) -> str:
         path = Path(tmp) / "collection.json"
-        path.write_text(json.dumps({"omitted_bytes": 0, "unscanned_files": 0, "binary_sources": [], **values}))
+        path.write_text(json.dumps({**NO_GAPS, **values}))
         return str(path)
 
     def run_review(self, reply: str, diff: bytes, status: "dict | None" = None):
@@ -468,12 +468,13 @@ class SecurityReviewInputTest(unittest.TestCase):
                                      GITHUB_REPO=CALLER, PR_NUMBER="7"), \
                     mock.patch.object(AI.urllib.request, "urlopen", network), \
                     mock.patch("sys.stderr", new_callable=io.StringIO), \
-                    mock.patch("sys.stdout", new_callable=io.StringIO):
+                    mock.patch("sys.stdout", new_callable=io.StringIO) as out:
                 code = 0
                 try:
                     SEC.main()
                 except SystemExit as exc:
                     code = exc.code
+                self.stdout = out.getvalue()
         return code, [body["body"] for _, _, body in network.writes], network.model_requests
 
     def test_over_limit_diff_requires_review(self) -> None:
@@ -495,25 +496,57 @@ class SecurityReviewInputTest(unittest.TestCase):
         reply = "DECISION: NO BLOCKING SECURITY ISSUES FOUND\n"
         for status, note in (({"omitted_bytes": 1234}, "1234 bytes of the diff over the collection limit"),
                              ({"unscanned_files": 3}, "3 changed PHP files not pattern-scanned"),
-                             ({"binary_sources": ["page.php"]}, "1 source files git treats as binary"),
-                             ({"hidden_paths": ["x"]}, "1 changed paths missing from the diff"),
-                             ({"archives": ["a.zip"]}, "1 archives changed")):
+                             ({"binary_files": ["page.php"]}, "1 binary files not reviewed"),
+                             ({"special_files": ["link.php"]}, "1 symlinks, submodules or type changes"),
+                             ({"hidden_paths": ["x.php"]}, "1 changed paths missing from the diff"),
+                             ({"archives": ["a.zip"]}, "1 archives not reviewed")):
             with self.subTest(status=status):
                 _, posted, _ = self.run_review(reply, b"diff", status)
                 self.assertIn("**DECISION: REVIEW REQUIRED**", posted[0])
                 self.assertIn(note, posted[0])
-                self.assertNotIn("page.php", posted[0])
         code, posted, _ = self.run_review("DECISION: BLOCK PR\n", b"+" * (SEC.MAX_DIFF + 1))
         self.assertEqual(1, code)
         self.assertIn("**DECISION: BLOCK PR**", posted[0])
 
+    def test_unreviewed_files_are_listed_inert(self) -> None:
+        names = ["![x](http://attacker.example/p.png)", "@someone.php", "```", "a\nb.gif"]
+        _, posted, _ = self.run_review("DECISION: NO BLOCKING SECURITY ISSUES FOUND\n", b"diff",
+                                       {"binary_files": names, "archives": ["a.zip"]})
+        live = outside_literal_blocks(posted[0])
+        self.assertIn("Binary files need human review", live)
+        for name in names:
+            with self.subTest(name=name):
+                self.assertIn(repr(name), posted[0])
+        for payload in ("attacker.example", "@someone", "b.gif", "a.zip"):
+            self.assertNotIn(payload, live)
+        many = SEC.build_comment("DECISION: REVIEW REQUIRED", SEC.DECISION_REVIEW, "x",
+                                 [f"{n}.png" for n in range(SEC.MAX_LISTED + 5)])
+        self.assertIn("... and 5 more", many)
+
     def test_missing_input_requires_review(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            self.assertEqual(["the diff input is missing", "the collector's status file is missing or unreadable"],
+            self.assertEqual((["the diff input is missing", "the collector's status file is missing or unreadable"], []),
                              SEC.input_gaps(str(Path(tmp) / "absent.json"), {"diff": -1, "grep hits": 0}))
-            self.assertEqual([], SEC.input_gaps(self.status(tmp), {"diff": 0}))
+            self.assertEqual(([], []), SEC.input_gaps(self.status(tmp), {"diff": 0}))
+            self.assertEqual(["b.png", "z.zip"],
+                             SEC.input_gaps(self.status(tmp, archives=["z.zip"], binary_files=["z.zip", "b.png"]), {})[1])
+            for bad in ({"archives": "a.zip"}, {"binary_files": [1]}):
+                with self.subTest(status=bad):
+                    gaps, _ = SEC.input_gaps(self.status(tmp, **bad), {})
+                    self.assertIn("status file is missing or unreadable", gaps[-1])
         decision, note = SEC.review_decision("DECISION: NO BLOCKING SECURITY ISSUES FOUND", "end_turn", ["x"])
         self.assertEqual((SEC.DECISION_REVIEW, "input incomplete: x"), (decision, note))
+
+    def test_unposted_comment_cannot_issue_workflow_commands(self) -> None:
+        reply = "DECISION: NO BLOCKING SECURITY ISSUES FOUND\n::error::forged\n"
+        with mock.patch.object(SEC, "post_pr_comment", side_effect=RuntimeError("offline")):
+            self.run_review(reply, b"diff")
+        lines = self.stdout.splitlines()
+        start = next(i for i, line in enumerate(lines) if line.startswith("::stop-commands::"))
+        token = lines[start].removeprefix("::stop-commands::")
+        self.assertEqual(32, len(token))
+        self.assertLess(start, lines.index("::error::forged"))
+        self.assertLess(lines.index("::error::forged"), lines.index(f"::{token}::"))
 
     def test_model_text_renders_inert(self) -> None:
         code, posted, _ = self.run_review(INJECTED, b"diff")
@@ -528,8 +561,12 @@ class SecurityReviewInputTest(unittest.TestCase):
         self.assertEqual(1, posted[0].count("DECISION:"))
 
 
+RUNNER = SEC
 PNG = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR" + bytes(range(32))
-NO_GAPS = {"omitted_bytes": 0, "unscanned_files": 0, "binary_sources": [], "hidden_paths": [], "archives": []}
+NO_GAPS = {"omitted_bytes": 0, "unscanned_files": 0, "binary_files": [], "special_files": [], "archives": [],
+           "hidden_paths": []}
+GIT_TEST = ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false",
+            "-c", "core.hooksPath=/dev/null"]
 
 
 def collect_change(tmp: str, base, change):
@@ -537,11 +574,10 @@ def collect_change(tmp: str, base, change):
     return the diff bytes and the parsed collection.json."""
     repo, out = Path(tmp) / "repo", Path(tmp) / "out"
     repo.mkdir()
-    git = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.invalid",
-           "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null"]
+    git = ["git", "-C", str(repo), *GIT_TEST]
 
     def commit(message: str) -> str:
-        subprocess.run([*git, "add", "-A"], check=True)
+        subprocess.run([*git, "add", "-A"], check=True, capture_output=True)
         subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", message], check=True)
         return subprocess.run([*git, "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
 
@@ -550,7 +586,7 @@ def collect_change(tmp: str, base, change):
     first = commit("base")
     change(repo)
     second = commit("head")
-    subprocess.run([*git, "checkout", "-q", first], check=True)
+    subprocess.run([*git, "checkout", "-q", first], check=True, capture_output=True)
     previous = os.getcwd()
     os.chdir(repo)
     try:
@@ -564,6 +600,15 @@ def collect_change(tmp: str, base, change):
 
 def nothing(repo: Path) -> None:
     """A commit that changes no files."""
+
+
+def decision_for(status: dict) -> str:
+    """The runner's decision for a passing reply on input with this collection status."""
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "collection.json"
+        path.write_text(json.dumps(status))
+        gaps, _ = RUNNER.input_gaps(str(path), {"diff": 0})
+    return RUNNER.review_decision("DECISION: NO BLOCKING SECURITY ISSUES FOUND", "end_turn", gaps)[0]
 
 
 class CollectorTest(unittest.TestCase):
@@ -625,74 +670,84 @@ class CollectorTest(unittest.TestCase):
             self.assertEqual(0o600, (out / "pr.diff").stat().st_mode & 0o777)
             self.assertEqual(NO_GAPS, json.loads((out / "collection.json").read_text()))
 
-    def test_over_limit_diff_is_counted(self) -> None:
-        result = subprocess.CompletedProcess([], 0, stdout=b"x" * 15, stderr=b"")
-        with mock.patch.object(COLLECT, "MAX_BYTES", 10), \
-                mock.patch.object(COLLECT.subprocess, "run", return_value=result):
-            output, omitted = COLLECT.git_output("diff")
+
+    def test_output_over_the_limit_is_counted(self) -> None:
+        with mock.patch.object(COLLECT, "MAX_BYTES", 10):
+            output, omitted = COLLECT.cap(b"x" * 15)
+            self.assertEqual((b"x" * 4, 0), COLLECT.cap(b"x" * 4))
         self.assertEqual(5, omitted)
         self.assertTrue(output.startswith(b"x" * 10))
+        self.assertIn(b"[... truncated ...]", output)
 
+    def test_text_change_has_no_gaps(self) -> None:
+        def change(repo):
+            (repo / "page.php").write_text("<?php\necho 1;\n")
+        with tempfile.TemporaryDirectory() as tmp:
+            diff, status = collect_change(tmp, nothing, change)
+        self.assertIn(b"+echo 1;", diff)
+        self.assertEqual(NO_GAPS, status)
+        self.assertEqual(RUNNER.DECISION_PASS, decision_for(status))
 
-    def test_source_with_a_nul_byte_is_shown_and_flagged(self) -> None:
+    def test_source_with_a_nul_byte_requires_review(self) -> None:
         def change(repo):
             (repo / "page.php").write_bytes(b"<?php\x00\nsystem($_GET['c']);\n")
         with tempfile.TemporaryDirectory() as tmp:
             diff, status = collect_change(tmp, nothing, change)
-        self.assertIn(b"+system($_GET['c']);", diff)
-        self.assertIn(b"--- /dev/null\n+++ b/page.php", diff)
-        self.assertNotIn(b"Binary files", diff)
-        self.assertEqual({**NO_GAPS, "binary_sources": ["page.php"]}, status)
+        self.assertNotIn(b"Binary files differ", diff)
+        self.assertIn(b"[Binary files not shown: 'page.php']", diff)
+        self.assertEqual({**NO_GAPS, "binary_files": ["page.php"]}, status)
+        self.assertEqual(RUNNER.DECISION_REVIEW, decision_for(status))
 
-    def test_php_marked_binary_by_gitattributes_is_shown(self) -> None:
+    def test_php_marked_binary_by_gitattributes_requires_review(self) -> None:
         def base(repo):
             (repo / ".gitattributes").write_text("*.php binary\n")
+
         def change(repo):
             (repo / "page.php").write_text("<?php\nsystem($_GET['c']);\n")
         with tempfile.TemporaryDirectory() as tmp:
-            diff, status = collect_change(tmp, base, change)
-        self.assertIn(b"+system($_GET['c']);", diff)
-        self.assertNotIn(b"Binary files", diff)
-        self.assertEqual(["page.php"], status["binary_sources"])
+            _, status = collect_change(tmp, base, change)
+        self.assertEqual(["page.php"], status["binary_files"])
+        self.assertEqual(RUNNER.DECISION_REVIEW, decision_for(status))
 
-    def test_real_assets_are_excluded_and_archives_recorded(self) -> None:
-        def change(repo):
-            (repo / "logo.png").write_bytes(PNG)
-            (repo / "bundle.zip").write_bytes(b"PK\x03\x04\x00\x00compressed")
-        with tempfile.TemporaryDirectory() as tmp:
-            diff, status = collect_change(tmp, nothing, change)
-        self.assertNotIn(b"+++ b/logo.png", diff)
-        self.assertNotIn(b"IHDR", diff)
-        self.assertIn(b"not shown: 'bundle.zip', 'logo.png'", diff)
-        self.assertEqual({**NO_GAPS, "archives": ["bundle.zip"]}, status)
-
-    def test_png_replaced_by_a_symlink_or_text_is_shown(self) -> None:
+    def test_symlink_swaps_require_review(self) -> None:
         def base(repo):
-            (repo / "a.png").write_bytes(PNG)
+            (repo / "a.php").write_text("<?php\n")
             (repo / "b.png").write_bytes(PNG)
+
         def change(repo):
-            (repo / "a.png").unlink()
-            (repo / "a.png").symlink_to("target-of-link")
-            (repo / "b.png").write_text("plain text named like an image\n")
+            for name in ("a.php", "b.png"):
+                (repo / name).unlink()
+                (repo / name).symlink_to("lib/secret.php")
         with tempfile.TemporaryDirectory() as tmp:
             diff, status = collect_change(tmp, base, change)
-        self.assertIn(b"+target-of-link", diff)
-        self.assertIn(b"+plain text named like an image", diff)
-        self.assertNotIn(b"not shown", diff)
-        self.assertEqual([], status["hidden_paths"])
+        self.assertEqual(["a.php", "b.png"], status["special_files"])
+        self.assertIn(b"+lib/secret.php", diff)
+        self.assertEqual(RUNNER.DECISION_REVIEW, decision_for(status))
 
-    def test_gif_with_a_short_open_tag_is_shown(self) -> None:
+    def test_xml_and_xpacket_payloads_require_review(self) -> None:
         def change(repo):
-            (repo / "x.gif").write_bytes(b"GIF89a\x00\x00<? system($_GET['c']); ?>")
+            (repo / "x.gif").write_bytes(b"GIF89a\x00\x00<?xml : system($_GET['c']); ?>")
+            (repo / "y.jpg").write_bytes(b"\xff\xd8\xff\x00<?xpacket : system($_GET['c']); ?>")
+        with tempfile.TemporaryDirectory() as tmp:
+            _, status = collect_change(tmp, nothing, change)
+        self.assertEqual(["x.gif", "y.jpg"], status["binary_files"])
+        self.assertEqual(RUNNER.DECISION_REVIEW, decision_for(status))
+
+    def test_polyglot_gif_and_phar_require_review(self) -> None:
+        def change(repo):
+            (repo / "p.gif").write_bytes(b"GIF89a\x01\x00\x01\x00\x00\x00<?php system($_GET['c']); __HALT_COMPILER(); ?>")
+            (repo / "t.phar").write_text("<?php __HALT_COMPILER(); ?>\n")
         with tempfile.TemporaryDirectory() as tmp:
             diff, status = collect_change(tmp, nothing, change)
-        self.assertIn(b"+++ b/x.gif", diff)
-        self.assertIn(b"<? system($_GET['c']);", diff)
-        self.assertEqual(["x.gif"], status["binary_sources"])
+        self.assertEqual(["p.gif"], status["binary_files"])
+        self.assertEqual(["t.phar"], status["archives"])
+        self.assertIn(b"+<?php __HALT_COMPILER(); ?>", diff)
+        self.assertEqual(RUNNER.DECISION_REVIEW, decision_for(status))
 
-    def test_excluded_name_never_covers_a_descendant(self) -> None:
+    def test_image_replaced_by_a_directory_keeps_its_contents_in_the_diff(self) -> None:
         def base(repo):
             (repo / "logo.png").write_bytes(PNG)
+
         def change(repo):
             (repo / "logo.png").unlink()
             (repo / "logo.png").mkdir()
@@ -701,21 +756,28 @@ class CollectorTest(unittest.TestCase):
             diff, status = collect_change(tmp, base, change)
         self.assertIn(b"+++ b/logo.png/evil.js", diff)
         self.assertIn(b"+fetch('/steal')", diff)
-        self.assertEqual([], status["hidden_paths"])
+        self.assertEqual({**NO_GAPS, "binary_files": ["logo.png"]}, status)
+        self.assertEqual(RUNNER.DECISION_REVIEW, decision_for(status))
 
-    def test_asset_rule(self) -> None:
-        self.assertTrue(COLLECT.is_asset_blob("a.PNG", PNG))
-        self.assertTrue(COLLECT.is_asset_blob("a.png", PNG + b'<?xpacket begin="" ?><?XML version="1.0"?>'))
-        for name, blob in (("a.png", PNG.replace(b"\x00", b"\x01")), ("a.png", b"GIF89a\x00"),
-                           ("a.webp", b"RIFF\x00\x00\x00\x00WEBP"), ("a.png", PNG + b"<?xmlfoo"),
-                           ("a.png", PNG + b"<?= $x ?>"), ("a.png", PNG + b"<?PHP")):
-            with self.subTest(name=name, blob=blob[-12:]):
-                self.assertFalse(COLLECT.is_asset_blob(name, blob))
-        entries = [("logo.png", "100644", "1", "A"), ("logo.png/x.js", "100644", "2", "A"),
-                   ("link.png", "120000", "3", "A"), ("kind.png", "100644", "4", "T"),
-                   ("gone.png", "000000", "5", "D"), ("ok.png", "100755", "6", "M"), ("big.png", "100644", "7", "A")]
-        blobs = {"6": (PNG, 0), "7": (PNG, 1)}
-        self.assertEqual(["ok.png"], COLLECT.excluded_assets(entries, lambda blob: blobs.get(blob, (PNG, 0))))
+    def test_images_and_archives_require_review(self) -> None:
+        def change(repo):
+            (repo / "logo.png").write_bytes(PNG)
+            (repo / "bundle.zip").write_bytes(b"PK\x03\x04\x00\x00compressed")
+        with tempfile.TemporaryDirectory() as tmp:
+            diff, status = collect_change(tmp, nothing, change)
+        self.assertNotIn(b"IHDR", diff)
+        self.assertEqual({**NO_GAPS, "binary_files": ["bundle.zip", "logo.png"], "archives": ["bundle.zip"]}, status)
+
+    def test_submodule_named_like_php_is_a_gap_not_a_crash(self) -> None:
+        def change(repo):
+            nested = repo / "sub.php"
+            nested.mkdir()
+            subprocess.run(["git", "-C", str(nested), *GIT_TEST, "init", "-q"], check=True)
+            subprocess.run(["git", "-C", str(nested), *GIT_TEST, "commit", "-q", "--allow-empty", "-m", "x"], check=True)
+        with tempfile.TemporaryDirectory() as tmp:
+            _, status = collect_change(tmp, nothing, change)
+        self.assertEqual(["sub.php"], status["special_files"])
+        self.assertEqual(RUNNER.DECISION_REVIEW, decision_for(status))
 
     def test_raw_and_numstat_entries(self) -> None:
         raw = (b":000000 100644 " + b"0" * 40 + b" " + b"a" * 40 + b" A\0new.png\0"
@@ -724,6 +786,30 @@ class CollectorTest(unittest.TestCase):
                          COLLECT.raw_entries(raw))
         numstat = b"1\t0\ta.php\0-\t-\tb.php\0-\t-\t\0old.txt\0new.php\0"
         self.assertEqual([("a.php", False), ("b.php", True), ("new.php", True)], COLLECT.numstat_entries(numstat))
+
+    def test_sources_over_the_limit_are_counted_as_unscanned(self) -> None:
+        raw = b"".join(b":000000 100644 " + b"0" * 40 + b" " + b"a" * 40 + b" A\0" + name + b"\0"
+                       for name in (b"a.php", b"b.php", b"c.php"))
+
+        def fake_git(*args):
+            if args[0] == "show":
+                return b"<?php echo $x;\n" * 2
+            return raw if "--raw" in args else b""
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "output"
+            with mock.patch.object(COLLECT, "git", side_effect=fake_git), \
+                    mock.patch.object(COLLECT, "run_git", return_value=b""), \
+                    mock.patch.object(COLLECT, "MAX_BYTES", 40), \
+                    mock.patch.object(COLLECT, "HOTSPOTS", ()), \
+                    mock.patch.dict(os.environ, {"SECURITY_REVIEW_HOTSPOTS": ""}), \
+                    mock.patch("sys.stdout", new_callable=io.StringIO):
+                COLLECT.collect("a" * 40, "b" * 40, out)
+            status = json.loads((out / "collection.json").read_text())
+            self.assertIn("remaining files not scanned", (out / "grep_hits.txt").read_text())
+        self.assertEqual(2, status["unscanned_files"])
+        # numstat shows none of the three text paths, so all are recorded missing.
+        self.assertEqual(["a.php", "b.php", "c.php"], status["hidden_paths"])
+        self.assertEqual(RUNNER.DECISION_REVIEW, decision_for(status))
 
 
 if __name__ == "__main__":
