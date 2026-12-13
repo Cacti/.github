@@ -40,7 +40,9 @@ next release tag once one includes that change.
 For a job with a MariaDB service on `127.0.0.1:3306` whose root password is
 `cactiroot`. It writes `~/.my.cnf` (mode 600, password masked), creates the
 `cacti` database and the `cactiuser` account for `localhost` and `127.0.0.1`,
-imports `cacti.sql` and sets `path_php_binary`.
+imports `cacti.sql` and sets `path_php_binary`. It fails with an error if
+`php` is not on `PATH`, rather than recording an empty PHP path, so run
+`setup-php-composer` first.
 
 | Input | Default | Description |
 | --- | --- | --- |
@@ -72,7 +74,8 @@ Writes `include/config.php` from `config.php.dist` with `127.0.0.1` as the
 database host, runs `cli/install_cacti.php` as root and records the size of
 `log/cacti.log` afterwards, so a later step can check only what was logged after
 installation. Run it after `setup-cacti-database` and after Composer has
-installed Cacti's dependencies.
+installed Cacti's dependencies. It fails with an error if `php` is not on
+`PATH`.
 
 | Input | Default | Description |
 | --- | --- | --- |
@@ -82,7 +85,30 @@ installed Cacti's dependencies.
 | --- | --- |
 | `log-offset-file` | File holding the byte size of `log/cacti.log` after installation. |
 
+## Bumping the internal action pins
+
+`plugin-ci.yml` calls these actions as
+`Cacti/.github/actions/<name>@<sha>`, not as `./actions/<name>`. A workflow
+called from another repository resolves a relative `uses:` path in the
+caller's checkout, so a relative path would look for the actions in the
+plugin. A caller that pins `plugin-ci.yml` at a commit therefore gets the
+actions at the commit written inside it, which can be older.
+
+A change to `actions/` reaches `plugin-ci.yml` only through a follow-up pull
+request, because the pin must name a commit that is already on `main`:
+
+1. Merge the change to `actions/`.
+2. In a new pull request, set every `Cacti/.github/actions/...@<sha>` in
+   `.github/workflows/` to the merge commit, with a `# main <date>` comment.
+3. Callers pick it up when they move their own `plugin-ci.yml` pin.
+
+`tests/action-pins.sh` fails when the pins differ from each other, are not
+full SHAs, name a commit that is not on `main` (the pull request base in
+CI), or name an action that does not exist at that commit. It warns, but
+does not fail, while `actions/` has changed since the pinned commit.
+
 ## Tests
 
 `tests/actions.sh` runs each action's input check against accepted and rejected
-values.
+values, and checks that `setup-cacti-database` and `install-cacti` fail with a
+clear error when `php` is not on `PATH`.

@@ -1,0 +1,8 @@
+{
+  "name": "workflow-checks-pyright",
+  "private": true,
+  "description": "Pins Pyright for the Workflow Checks workflow.",
+  "devDependencies": {
+    "pyright": "1.1.414"
+  }
+}

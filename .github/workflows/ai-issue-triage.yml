@@ -1,0 +1,104 @@
+# +-------------------------------------------------------------------------+
+# | Copyright (C) 2004-2026 The Cacti Group                                 |
+# |                                                                         |
+# | This program is free software; you can redistribute it and/or           |
+# | modify it under the terms of the GNU General Public License             |
+# | as published by the Free Software Foundation; either version 2          |
+# | of the License, or (at your option) any later version.                  |
+# +-------------------------------------------------------------------------+
+
+# Labels a newly opened issue from a model classification, ported from Cacti
+# core's issue-triage workflow. Only allowlisted labels that exist in the
+# calling repository are applied. A possible security report gets a
+# maintainer-attention label, if one exists, and one fixed comment pointing to
+# the repository's private vulnerability reporting. It never closes or
+# assigns an issue and never posts model-written text. Issues from owners,
+# members and collaborators are skipped, and without ANTHROPIC_API_KEY the
+# job skips. See docs/ai-issue-triage.md.
+
+name: Reusable AI Issue Triage
+
+on:
+  workflow_call:
+    inputs:
+      workflow_ref:
+        description: 'Full Cacti/.github commit SHA to load the scripts and prompt from; the same commit as the uses: pin'
+        type: string
+        required: true
+      model:
+        description: 'Model ID; empty for the default'
+        type: string
+        required: false
+        default: ''
+    secrets:
+      ANTHROPIC_API_KEY:
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  triage:
+    name: AI issue triage
+    if: >-
+      github.event_name == 'issues' &&
+      !contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.issue.author_association)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    concurrency:
+      group: ai-issue-triage-${{ github.repository }}-${{ github.event.issue.number }}
+      cancel-in-progress: false
+    env:
+      HAS_KEY: ${{ secrets.ANTHROPIC_API_KEY != '' }}
+
+    steps:
+      - name: Validate inputs
+        env:
+          WORKFLOW_REF: ${{ inputs.workflow_ref }}
+          MODEL: ${{ inputs.model }}
+        run: |
+          set -euo pipefail
+          [[ "$WORKFLOW_REF" =~ ^[0-9a-f]{40}$ ]] || { echo "workflow_ref must be a full commit SHA"; exit 1; }
+          [[ -z "$MODEL" || "$MODEL" =~ ^[a-z0-9][a-z0-9.-]*$ ]] || { echo "model must be a model ID"; exit 1; }
+
+      - name: Report a missing key
+        if: env.HAS_KEY != 'true'
+        run: |
+          set -euo pipefail
+          echo '::notice::AI issue triage skipped: ANTHROPIC_API_KEY is not set.'
+          printf '## Issue triage did not run\n\nANTHROPIC_API_KEY is not set.\n' >> "$GITHUB_STEP_SUMMARY"
+
+      # The repository's issue templates go to the model as context.
+      - name: Checkout the repository
+        if: env.HAS_KEY == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: repo
+          persist-credentials: false
+          sparse-checkout: .github/ISSUE_TEMPLATE
+
+      - name: Checkout the shared scripts
+        if: env.HAS_KEY == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: Cacti/.github
+          ref: ${{ inputs.workflow_ref }}
+          persist-credentials: false
+          path: shared
+          sparse-checkout: |
+            scripts
+            prompts
+
+      # The title and body are read from the event file, never interpolated.
+      - name: Classify and label the issue
+        if: env.HAS_KEY == 'true'
+        working-directory: repo
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          GITHUB_TOKEN: ${{ github.token }}
+          ISSUE_TRIAGE_MODEL: ${{ inputs.model }}
+          ISSUE_TRIAGE_PROMPT_FILE: ${{ github.workspace }}/shared/prompts/issue-triage.md
+        run: python3 -I ../shared/scripts/issue_triage.py
