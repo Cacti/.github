@@ -39,9 +39,10 @@ PHP code follows the php-cs-fixer configuration of Cacti core `develop`
 - short array syntax, `[]`.
 
 Before opening a pull request, run what the repository's CI runs. In Cacti
-core `develop`, `composer check` runs all of it, including `composer lint` (PHP syntax),
-`composer phpstan` (PHPStan), `composer php-cs-fixer` (formatting, without
-changes; `composer php-cs-fixit` applies them) and `composer test`; see its
+core `develop`, `composer check` runs all of it, including `composer lint`
+(PHP syntax), `composer phpstan` (PHPStan), `composer php-cs-fixer`
+(formatting, without changes; `composer php-cs-fixit` applies them) and
+`composer test`; see its
 [CONTRIBUTING.md](https://github.com/Cacti/cacti/blob/develop/CONTRIBUTING.md).
 On core `1.2.x` and in a plugin, run `php -l` on the changed files and the
 repository's own tests.
