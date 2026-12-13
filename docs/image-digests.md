@@ -17,12 +17,14 @@ The workflow has two jobs:
    comment lines. It asks each registry anonymously which digest the tag
    points to now, using the registry's own token endpoint, so it works for
    Docker Hub and `ghcr.io`. It sends `HEAD` requests only, which Docker Hub
-   does not count against its pull limit, and needs no token or third-party
+   does not count against its pull limit, refuses redirects, and needs no token or third-party
    action. It writes the report to the job summary.
 2. `report` (`issues: write` only, no checkout and no actions) keeps one
    issue titled "Stale container image digests":
-   - When a pin is stale or a lookup failed, it opens the issue or updates
-     the open one with the table.
+   - When a pin is stale, it opens the issue, or updates the open one, with
+     the table, including any lookups that failed.
+   - When lookups failed but no pin is stale, it fails the run instead of
+     opening an issue, since that is usually a registry hiccup.
    - When everything matches again, it closes the issue with a comment.
    - It only considers open issues created by `github-actions[bot]`.
 

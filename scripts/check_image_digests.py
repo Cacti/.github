@@ -18,6 +18,7 @@ Copyright (C) 2004-2026 The Cacti Group. GPL-2.0-or-later.
 from __future__ import annotations
 
 import argparse
+import http.client
 import json
 import re
 import sys
@@ -28,10 +29,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, cast
 
-# The same reference form as Cacti/cacti's tests/tools/test_ci_image_digests.py:
-# [registry/][namespace/]name:tag@sha256:digest
+# The reference form of Cacti/cacti's tests/tools/test_ci_image_digests.py,
+# [registry/][namespace/]name:tag@sha256:digest, plus a registry port.
 REFERENCE = re.compile(
-    r'(?P<repo>[A-Za-z0-9][A-Za-z0-9._/-]*):(?P<tag>[A-Za-z0-9._-]+)@sha256:(?P<digest>[0-9a-f]{64})'
+    r'(?P<repo>(?:[A-Za-z0-9.-]+:[0-9]+/)?[A-Za-z0-9][A-Za-z0-9._/-]*)'
+    r':(?P<tag>[A-Za-z0-9._-]+)@sha256:(?P<digest>[0-9a-f]{64})'
 )
 
 SOURCES = ('.github/workflows/*.yml', '.github/workflows/*.yaml', 'actions/*/action.yml', 'docs/*.md')
@@ -47,7 +49,7 @@ ACCEPT = ', '.join(
 )
 
 DIGEST = re.compile(r'^sha256:[0-9a-f]{64}$')
-TIMEOUT = 30
+TIMEOUT = 15
 
 
 @dataclass
@@ -104,10 +106,20 @@ def parse_challenge(header: str) -> dict[str, str]:
 Opener = Callable[[urllib.request.Request], tuple[int, dict[str, str], bytes]]
 
 
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Refuses redirects: urllib would turn a HEAD into a counted GET and resend the token."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+OPENER = urllib.request.build_opener(NoRedirect)
+
+
 def http_open(request: urllib.request.Request) -> tuple[int, dict[str, str], bytes]:
     """Sends a request and returns the status, lower-cased headers and body."""
     try:
-        with urllib.request.urlopen(request, timeout=TIMEOUT) as response:
+        with OPENER.open(request, timeout=TIMEOUT) as response:
             return response.status, {k.lower(): v for k, v in response.headers.items()}, response.read()
     except urllib.error.HTTPError as error:
         return error.code, {k.lower(): v for k, v in error.headers.items()}, error.read()
@@ -127,12 +139,12 @@ def current_digest(repo: str, tag: str, opener: Opener = http_open) -> str:
             raise LookupError(f'{host} asked for an unsupported login')
         query = {key: challenge[key] for key in ('service', 'scope') if key in challenge}
         query.setdefault('scope', f'repository:{path}:pull')
-        token_url = f'{realm}?{urllib.parse.urlencode(query)}'
+        token_url = f"{realm}{'&' if '?' in realm else '?'}{urllib.parse.urlencode(query)}"
         token_status, _, body = opener(urllib.request.Request(token_url, headers={'User-Agent': headers['User-Agent']}))
         if token_status != 200:
             raise LookupError(f'{host} refused an anonymous token (HTTP {token_status})')
         data = json.loads(body)
-        token = data.get('token') or data.get('access_token')
+        token = (data.get('token') or data.get('access_token')) if isinstance(data, dict) else None
         if not isinstance(token, str) or not token:
             raise LookupError(f'{host} returned no token')
         headers['Authorization'] = f'Bearer {token}'
@@ -154,7 +166,7 @@ def check(references: list[Reference], opener: Opener = http_open) -> dict[str, 
         if ref.image not in cache:
             try:
                 cache[ref.image] = current_digest(ref.repo, ref.tag, opener)
-            except (LookupError, OSError, ValueError) as error:
+            except (LookupError, OSError, ValueError, http.client.HTTPException) as error:
                 cache[ref.image] = LookupError(str(error))
         result = cache[ref.image]
         entry: dict[str, object] = {'image': ref.image, 'pinned': ref.digest, 'where': ref.where}
@@ -189,7 +201,8 @@ def markdown(report: dict[str, list[dict[str, object]]]) -> str:
         lines += ['These images could not be checked:', '', '| Image | Error | Where |', '| --- | --- | --- |']
         for entry in report['errors']:
             where = '<br>'.join(f'`{w}`' for w in cast(list[str], entry['where']))
-            lines.append(f"| `{entry['image']}` | {entry['error']} | {where} |")
+            error = str(entry['error']).replace('`', "'").replace('|', '/')
+            lines.append(f"| `{entry['image']}` | `{error}` | {where} |")
         lines.append('')
     if not report['stale'] and not report['errors']:
         lines.append('Every pinned image digest matches its tag.')

@@ -30,7 +30,7 @@ jobs:
   check:
     name: Check pinned image digests
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 15
     outputs:
       stale: ${{ steps.check.outputs.stale }}
       errors: ${{ steps.check.outputs.errors }}
@@ -89,13 +89,18 @@ jobs:
           body="$RUNNER_TEMP/issue.md"
           { printf '%s\n' "$BODY"; printf '\nFrom %s.\n' "$RUN_URL"; } > "$body"
 
-          if [ "$STALE" -gt 0 ] || [ "$ERRORS" -gt 0 ]; then
+          # Lookup failures alone, often a registry hiccup, fail the run
+          # instead of opening a public issue; a stale pin opens or updates it.
+          if [ "$STALE" -gt 0 ]; then
             if [ -n "$number" ]; then
               gh issue edit "$number" --body-file "$body"
               echo "Updated issue #$number"
             else
               gh issue create --title "$title" --body-file "$body"
             fi
+          elif [ "$ERRORS" -gt 0 ]; then
+            echo "::error::$ERRORS image(s) could not be checked; see the check job summary"
+            exit 1
           elif [ -n "$number" ]; then
             gh issue close "$number" --comment "Every pinned image digest matches its tag again ($RUN_URL)."
             echo "Closed issue #$number"

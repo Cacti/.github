@@ -4,6 +4,7 @@ Copyright (C) 2004-2026 The Cacti Group. GPL-2.0-or-later.
 """
 
 import contextlib
+import http.client
 import io
 import json
 import sys
@@ -58,6 +59,7 @@ class ImageDigestTest(unittest.TestCase):
             self.write(root, '.github/workflows/b.yml', f'  docker run ghcr.io/o/tool:v1@sha256:{NEW} x\n')
             self.write(root, 'actions/x/action.yml', f'        rhysd/actionlint:1.7.12@sha256:{OLD} -color\n')
             self.write(root, 'docs/x.md', f'    image: mariadb:11.8@sha256:{OLD}\n# commented: node:1@sha256:{OLD}\n')
+            self.write(root, 'docs/y.md', f'registry.example.test:5000/team/app:2@sha256:{NEW}\n')
             self.write(root, 'tests/ignored.sh', f'node:24@sha256:{OLD}\n')
             refs = {(r.image, r.digest): r.where for r in cid.find_references(root)}
             self.assertEqual(
@@ -66,6 +68,7 @@ class ImageDigestTest(unittest.TestCase):
                     ('mariadb:11.8', OLD): ['.github/workflows/a.yml:1', 'docs/x.md:1'],
                     ('ghcr.io/o/tool:v1', NEW): ['.github/workflows/b.yml:1'],
                     ('rhysd/actionlint:1.7.12', OLD): ['actions/x/action.yml:1'],
+                    ('registry.example.test:5000/team/app:2', NEW): ['docs/y.md:1'],
                 },
             )
 
@@ -90,6 +93,24 @@ class ImageDigestTest(unittest.TestCase):
         registry = FakeRegistry({}, realm='http://auth.example.test/token')
         with self.assertRaisesRegex(LookupError, 'unsupported login'):
             cid.current_digest('mariadb', '11.8', registry)
+
+    def test_current_digest_rejects_a_token_that_is_not_an_object(self):
+        registry = FakeRegistry({})
+
+        def opener(request):
+            if request.full_url.startswith(registry.realm):
+                return 200, {}, b'["not", "an", "object"]'
+            return registry(request)
+
+        with self.assertRaisesRegex(LookupError, 'no token'):
+            cid.current_digest('mariadb', '11.8', opener)
+
+    def test_check_records_a_broken_connection_as_an_error(self):
+        def opener(request):
+            raise http.client.IncompleteRead(b'')
+
+        report = cid.check([cid.Reference('mariadb', '11.8', OLD, ['a.yml:1'])], opener)
+        self.assertEqual([e['image'] for e in report['errors']], ['mariadb:11.8'])
 
     def test_current_digest_reports_a_missing_tag(self):
         with self.assertRaisesRegex(LookupError, 'HTTP 404'):
@@ -125,7 +146,7 @@ class ImageDigestTest(unittest.TestCase):
         }
         body = cid.markdown(report)
         self.assertIn('| `mariadb:11.8` | `111111111111` | `222222222222` | `a.yml:1`<br>`b.md:2` |', body)
-        self.assertIn('| `x:1` | x:1 lookup failed (HTTP 404) | `c.yml:3` |', body)
+        self.assertIn('| `x:1` | `x:1 lookup failed (HTTP 404)` | `c.yml:3` |', body)
         self.assertIn('Checked 2 pinned references.', body)
         self.assertIn(
             'Every pinned image digest matches its tag.', cid.markdown({'stale': [], 'errors': [], 'current': []})
