@@ -254,6 +254,12 @@ class CheckTest(unittest.TestCase):
         self.assertEqual(report["branches_in_range"], ["release/1.2.31", "1.2.x"])
         self.assertEqual([h for h in report["hits"] if h["kind"] == "undefined"], [])
 
+    def test_exact_and_bounded_versions_select_only_the_matching_core(self):
+        for compat, branch in (("=1.2.31", "release/1.2.31"), (">1.2.31 <=1.2.32", "1.2.x")):
+            with self.subTest(compat=compat):
+                report = core_compat.check(self.core, compat, self.diff, PLUGIN)
+                self.assertEqual(report["branches_in_range"], [branch])
+
     def test_removed_and_context_lines_are_ignored(self):
         diff = (
             "diff --git a/setup.php b/setup.php\n--- a/setup.php\n+++ b/setup.php\n@@ -1,3 +1,3 @@\n"
