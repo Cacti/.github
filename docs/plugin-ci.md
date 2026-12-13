@@ -2,24 +2,41 @@
 
 `.github/workflows/plugin-ci.yml` installs Cacti and a plugin on a GitHub-hosted
 Ubuntu runner with a MariaDB service, runs the plugin's tests and one Cacti
-poller cycle, and checks the Cacti log. It runs one job per PHP version.
+poller cycle, and checks the Cacti log. It has two jobs, each with one
+entry per PHP version in `php_versions`.
 
-The job runs these steps in order:
+`fast-checks` ("Fast checks PHP <version>") needs no database or installed
+Cacti, so it finishes in about a minute:
+
+1. Validate the inputs it uses.
+2. Check out the calling repository at `cacti/plugins/<plugin_dir>`; with
+   `stub_check_files`, also `Cacti/cacti` at `cacti_ref` and the plugin
+   harness from `tools_ref`.
+3. Install PHP without a coverage driver.
+4. Run `php -l` on every plugin PHP file, and check `stub_check_files`
+   against the Cacti source.
+
+`plugin-tests` ("PHP <version>") waits for `fast-checks`. If any fast check
+failed, every `plugin-tests` job fails at its first step instead of
+installing Cacti. It fails rather than being skipped because GitHub counts a
+skipped job as passed for a required status check. Otherwise it runs these
+steps in order:
 
 1. Validate the inputs.
 2. Check out `Cacti/cacti` at `cacti_ref`, the calling repository at
    `cacti/plugins/<plugin_dir>`, any `required_plugins`, and the shared test
    tooling from `Cacti/cacti` at `tools_ref`.
-3. Install PHP with Composer 2.10.3 and Xdebug (`setup-php-composer`), and the packages
+3. Install PHP with Composer 2.10.3 and the `coverage_driver` (`setup-php-composer`), and the packages
    `snmp snmpd rrdtool fping gettext`, then start `snmpd`.
 4. Create the database from `cacti.sql` (`setup-cacti-database`), install the
    locked Cacti fixture and Pest harness with the `setup-plugin-dependencies`
    action from `tools_ref`, install Cacti (`install-cacti`), then the required
    plugins and the plugin through the CLI. `pre_install_commands` runs just
    before the plugin is installed and `post_install_commands` just after.
-5. Run `php -l` on every plugin PHP file, then `plugin_checks` if set.
-6. Generate core function stubs (`CACTI_STUBS`) and check `stub_check_files`.
-7. Serve Cacti with PHP's built-in server for end-to-end tests and export the
+5. Run `plugin_checks` if set.
+6. Generate core function stubs (`CACTI_STUBS`).
+7. Serve Cacti with PHP's built-in server, with `PHP_CLI_SERVER_WORKERS=4`
+   so concurrent requests do not queue, for end-to-end tests and export the
    `CACTI_E2E_*` variables (and `<e2e_prefix>_E2E_*` if set). The server
    rewrites `url_path` to `/` unless `keep_url_path` is set.
 8. Run `test_command`. On pull requests, merge any `extra_coverage` reports into
@@ -53,13 +70,14 @@ PHP setup, the database and the Cacti install use the composite actions in
 | `php_versions` | string | `["8.2", "8.3", "8.4", "8.5", "8.6"]` | JSON list of PHP versions. A `develop` `cacti_ref` needs PHP 8.3 or later. |
 | `install_core_dev` | boolean | `false` | Install Cacti's development tools from the core lock and run the `core_dev_tools` on the plugin. Use with a `develop` fixture. |
 | `core_dev_tools` | string | `lint php-cs-fixer phpstan` | With `install_core_dev`, the tools to run, space-separated: `lint`, `php-cs-fixer` and `phpstan`. An empty value runs none and keeps the tools installed, for example for Pest. |
+| `coverage_driver` | string | `xdebug` | Coverage driver for the tests: `xdebug`, `pcov`, or `auto`. `auto` uses Xdebug when the changed-line gate runs (a `pull_request` event with `coverage_threshold` above 0) and pcov otherwise. pcov is faster. It gets `pcov.directory` set to the Cacti directory, because by default it would collect only Cacti's `lib/`. Its line counts can differ slightly from Xdebug's, which is why `auto` keeps Xdebug for the gate. |
 | `keep_url_path` | boolean | `false` | Keep the `url_path` that the installer wrote, for example `/cacti/`, instead of rewriting it to `/`. The built-in server still serves Cacti at `/`, so use it for tests that serve Cacti under that path themselves. |
 | `test_command` | string | Pest with the plugin's `phpunit.xml` | Run from the Cacti directory. It writes Clover coverage to `$CACTI_COVERAGE_CLOVER`. `BASE_REF` holds the pull request base SHA. |
 | `coverage_threshold` | number | `100` | Minimum percentage of changed PHP lines a pull request must cover. |
 | `extra_coverage` | string | `''` | Newline-separated Clover files or globs, relative to the plugin directory, merged into the coverage report that the changed-line gate reads. Counts of a line that appears in more than one report are added. A pattern that matches no file fails the gate; the gate runs on pull requests only. |
 | `coverage_unmeasured` | string | `''` | Newline-separated plugin files a unit process cannot load, exempt from the coverage report. Merged with `.github/coverage-unmeasured.txt` when the plugin has one; see [Unmeasured files](#unmeasured-files). |
 | `e2e_prefix` | string | `''` | Also export `CACTI_E2E_*` as `<prefix>_E2E_*`, for example `MAINT`. |
-| `stub_check_files` | string | `''` | Newline-separated plugin files of hand-written core stubs to check against the installed Cacti. |
+| `stub_check_files` | string | `''` | Newline-separated plugin files of hand-written core stubs to check against the Cacti source at `cacti_ref`, in the fast checks. |
 | `plugin_checks` | string | `''` | Shell commands run in the plugin directory after it is installed, before the tests. `BASE_REF` holds the pull request base SHA. |
 | `pre_install_commands` | string | `''` | Shell commands run in the plugin directory before the plugin is installed, after the required plugins. `BASE_REF` holds the pull request base SHA. |
 | `post_install_commands` | string | `''` | Shell commands run in the plugin directory right after the plugin is installed, for example to remove what `pre_install_commands` created. `BASE_REF` holds the pull request base SHA. |
@@ -168,5 +186,7 @@ Update any required status checks in branch protection at the same time.
 that the shared tooling is checked out at `tools_ref`, and runs the
 "Validate inputs" step against accepted and rejected inputs, including
 `core_dev_tools`, `poller_wait_seconds`, `log_exclude_pattern` and
-`extra_coverage`. The Workflow
+`extra_coverage` and `coverage_driver`. It also checks the split into
+`fast-checks` and `plugin-tests`, the `coverage_driver` that `auto` picks,
+and the server workers. The Workflow
 Checks workflow runs it with actionlint and zizmor on every pull request.
