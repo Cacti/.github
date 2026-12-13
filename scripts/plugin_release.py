@@ -168,7 +168,7 @@ def php_first_cacti(php):
 
 
 def git(repo, *args, check=True):
-    result = subprocess.run(["git", "-C", repo, "-c", "core.quotePath=false", *args], capture_output=True, check=False)
+    result = subprocess.run(["git", "-c", "core.quotePath=false", *args], cwd=repo, capture_output=True, check=False)
     if check and result.returncode != 0:
         raise RuntimeError(f"git {' '.join(args)} failed: {result.stderr.decode(errors='replace').strip()}")
     return result.stdout
@@ -205,7 +205,7 @@ class GitTree:
         if wanted:
             data = "\n".join(self.blobs()[p] for p in wanted).encode() + b"\n"
             out = subprocess.run(
-                ["git", "-C", self.repo, "cat-file", "--batch"], input=data, capture_output=True, check=True
+                ["git", "cat-file", "--batch"], cwd=self.repo, input=data, capture_output=True, check=True
             ).stdout
             pos = 0
             for path in wanted:
@@ -263,7 +263,7 @@ def parse_info(text):
             if len(value) > 1 and value[0] in "\"'" and value[-1] == value[0]:
                 value = value[1:-1]
             else:
-                value = re.split(r"\s+;", value, maxsplit=1)[0].strip()
+                value = re.split(r"\s;", value, maxsplit=1)[0].strip()
             keys[key.strip()] = (value, n)
     return keys, comments
 
@@ -272,11 +272,11 @@ def parse_info(text):
 # PHP floors
 # ---------------------------------------------------------------------------
 
-_PHP = r"\bPHP(?:\s+version)?\s*:?\s*(\d+(?:\.\d+)?)(?:\.\d+)?"
+_PHP = r"\bPHP(?:\s+version)?\s*(?::\s*)?(\d+(?:\.\d+)?)(?:\.\d+)?"
 FLOOR_PATTERNS = (
     re.compile(_PHP + r"\s+or\s+(?:later|newer|above|higher|greater)\b", re.I),
     re.compile(_PHP + r"\+(?![\w.])", re.I),
-    re.compile(r"\bminimum\s+PHP(?:\s+version)?\s*:?\s*(\d+\.\d+)", re.I),
+    re.compile(r"\bminimum\s+PHP(?:\s+version)?\s*(?::\s*)?(\d+\.\d+)", re.I),
     re.compile(r"^\|\s*PHP\s*\|\s*(?:>=\s*)?(\d+\.\d+)", re.I),
     re.compile(r"\brequires?\b(?P<between>[^;]*?)" + _PHP, re.I),
     re.compile(_PHP + r"\s+as\s+the\s+minimum\b", re.I),
@@ -358,7 +358,7 @@ def composer_floor(text):
         return None
     if not isinstance(constraint, str):
         return None
-    versions = [parse_version(v) for v in re.findall(r"\d+\.\d+", constraint)]
+    versions = [parse_version(v) for v in re.findall(r"(?<!\d)\d+\.\d+", constraint)]
     versions = [v for v in versions if v]
     return min(versions, key=vkey) if versions else None
 
@@ -771,10 +771,10 @@ def lint_history(tree, root, version, compat, tag):
 # ---------------------------------------------------------------------------
 
 REALM = re.compile(
-    r"api_plugin_register_realm\(\s*[^,()]+,\s*['\"]([^'\"]+)['\"]\s*,\s*(?:__(?:esc)?\(\s*)?['\"]([^'\"]+)['\"]"
+    r"api_plugin_register_realm\([^,()]+,\s*['\"]([^'\"]+)['\"]\s*,\s*(?:__(?:esc)?\(\s*)?['\"]([^'\"]+)['\"]"
 )
 HOOK = re.compile(
-    r"api_plugin_register_hook\(\s*[^,()]+,\s*['\"](\w+)['\"]\s*,\s*['\"](\w+)['\"]\s*,\s*['\"]([^'\"]+)['\"]"
+    r"api_plugin_register_hook\([^,()]+,\s*['\"](\w+)['\"]\s*,\s*['\"](\w+)['\"]\s*,\s*['\"]([^'\"]+)['\"]"
 )
 CREATE_TABLE = re.compile(r"\bCREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?[`'\"]?(\w+)[`'\"]?", re.I)
 TABLE_CREATE = re.compile(r"\b(?:api_plugin_)?db_table_create\s*\(\s*(?:['\"]\w+['\"]\s*,\s*)?['\"](\w+)['\"]\s*,")
