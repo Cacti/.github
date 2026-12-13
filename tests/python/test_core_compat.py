@@ -40,8 +40,11 @@ def core_lists():
     refs = {}
     for name, directory in (("release/1.2.31", "core-1.2.31"), ("1.2.x", "core-1.2.x"), ("develop", "core-develop")):
         root = FIXTURES / directory
-        refs[name] = {"commit": None, "version": core_functions.core_version(root),
-                      "functions": core_functions.scan_tree(root)}
+        refs[name] = {
+            "commit": None,
+            "version": core_functions.core_version(root),
+            "functions": core_functions.scan_tree(root),
+        }
     return {"refs": refs}
 
 
@@ -50,8 +53,10 @@ def new_file_diff(path, text):
     if lines and lines[-1] == "":
         lines.pop()
     body = "\n".join("+" + line for line in lines)
-    return (f"diff --git a/{path} b/{path}\nnew file mode 100644\n--- /dev/null\n+++ b/{path}\n"
-            f"@@ -0,0 +1,{len(lines)} @@\n{body}\n")
+    return (
+        f"diff --git a/{path} b/{path}\nnew file mode 100644\n--- /dev/null\n+++ b/{path}\n"
+        f"@@ -0,0 +1,{len(lines)} @@\n{body}\n"
+    )
 
 
 def line_of(text, needle):
@@ -64,8 +69,11 @@ def run_cli(layout, args, env=None):
     cwd = os.getcwd()
     os.chdir(layout)
     try:
-        with mock.patch.dict(os.environ, env or {}), redirect_stdout(io.StringIO()) as out, \
-                redirect_stderr(io.StringIO()) as err:
+        with (
+            mock.patch.dict(os.environ, env or {}),
+            redirect_stdout(io.StringIO()) as out,
+            redirect_stderr(io.StringIO()) as err,
+        ):
             status = core_compat.main(args)
     finally:
         os.chdir(cwd)
@@ -77,10 +85,18 @@ class GeneratorTest(unittest.TestCase):
         self.develop = core_functions.scan_tree(FIXTURES / "core-develop")
 
     def test_global_functions_only(self):
-        self.assertEqual(sorted(self.develop), [
-            "after_class_and_enum", "by_reference_return", "cacti_log", "form_text_box", "nested_defaults",
-            "root_page_function", "stats_standard_deviation",
-        ])
+        self.assertEqual(
+            sorted(self.develop),
+            [
+                "after_class_and_enum",
+                "by_reference_return",
+                "cacti_log",
+                "form_text_box",
+                "nested_defaults",
+                "root_page_function",
+                "stats_standard_deviation",
+            ],
+        )
 
     def test_parameters_and_bounds(self):
         log = self.develop["cacti_log"]
@@ -113,9 +129,19 @@ class GeneratorTest(unittest.TestCase):
 
     def test_input_that_matches_no_token_pattern(self):
         # A lone "$", "<" or "." and unterminated literals must not crash the lexer.
-        for source in ("<?php $ = 1; < . <<< ;", "<?php 'unterminated", '<?php "open $x',
-                       "<?php /* open comment", "<?php <<<EOT\nno end", "no php here", "<?php $1 .. .5;",
-                       "<?php function (", "<?php function name(", "<?php }}} {", "\x00\xff<?php \\"):
+        for source in (
+            "<?php $ = 1; < . <<< ;",
+            "<?php 'unterminated",
+            '<?php "open $x',
+            "<?php /* open comment",
+            "<?php <<<EOT\nno end",
+            "no php here",
+            "<?php $1 .. .5;",
+            "<?php function (",
+            "<?php function name(",
+            "<?php }}} {",
+            "\x00\xff<?php \\",
+        ):
             with self.subTest(source=source):
                 core_functions.tokenize(source)
                 self.assertIsInstance(core_functions.find_functions(source), dict)
@@ -128,12 +154,25 @@ class GeneratorTest(unittest.TestCase):
             (repo / "lib").mkdir()
             (repo / "lib" / "a.php").write_text("<?php function a() {}\n")
             core_functions.git("add", ".", cwd=repo)
-            core_functions.git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false",
-                               "commit", "--quiet", "-m", "a", cwd=repo)
+            core_functions.git(
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "--quiet",
+                "-m",
+                "a",
+                cwd=repo,
+            )
             core_functions.git("-c", "tag.gpgsign=false", "tag", "release/1.2.31", cwd=repo)
             commit = core_functions.git("rev-parse", "HEAD", cwd=repo)
             url = repo.as_uri()
-            self.assertEqual(core_functions.fetch_ref(url, "refs/tags/release/1.2.31", commit, Path(tmp) / "ok"), commit)
+            self.assertEqual(
+                core_functions.fetch_ref(url, "refs/tags/release/1.2.31", commit, Path(tmp) / "ok"), commit
+            )
             with self.assertRaises(SystemExit):
                 core_functions.fetch_ref(url, "refs/tags/release/1.2.31", "0" * 40, Path(tmp) / "moved")
 
@@ -161,7 +200,9 @@ class CheckTest(unittest.TestCase):
 
     def hits(self, report, needle=None, kind=None):
         line = line_of(self.setup_text, needle) if needle else None
-        return [h for h in report["hits"] if (line is None or h["line"] == line) and (kind is None or h["kind"] == kind)]
+        return [
+            h for h in report["hits"] if (line is None or h["line"] == line) and (kind is None or h["kind"] == kind)
+        ]
 
     def test_cacti_exec_missing_on_develop(self):
         report = core_compat.check(self.core, "1.2.29", self.diff, PLUGIN)
@@ -192,8 +233,10 @@ class CheckTest(unittest.TestCase):
         self.assertEqual([h["kind"] for h in report["hits"] if h["line"] == line], ["undefined"])
 
     def test_call_running_past_the_hunk_is_borderline(self):
-        diff = ("diff --git a/setup.php b/setup.php\n--- a/setup.php\n+++ b/setup.php\n@@ -10,2 +10,3 @@\n"
-                " $x = 1;\n+cacti_exec(\n \t'/bin/true',\n")
+        diff = (
+            "diff --git a/setup.php b/setup.php\n--- a/setup.php\n+++ b/setup.php\n@@ -10,2 +10,3 @@\n"
+            " $x = 1;\n+cacti_exec(\n \t'/bin/true',\n"
+        )
         report = core_compat.check(self.core, ">=1.2.29 <1.3", diff, PLUGIN)
         self.assertEqual(len(report["hits"]), 1)
         self.assertEqual(report["hits"][0]["kind"], "signature")
@@ -212,8 +255,10 @@ class CheckTest(unittest.TestCase):
         self.assertEqual([h for h in report["hits"] if h["kind"] == "undefined"], [])
 
     def test_removed_and_context_lines_are_ignored(self):
-        diff = ("diff --git a/setup.php b/setup.php\n--- a/setup.php\n+++ b/setup.php\n@@ -1,3 +1,3 @@\n"
-                " <?php\n-cacti_exec('/bin/old');\n+$keep = 1;\n cacti_exec('/bin/context');\n")
+        diff = (
+            "diff --git a/setup.php b/setup.php\n--- a/setup.php\n+++ b/setup.php\n@@ -1,3 +1,3 @@\n"
+            " <?php\n-cacti_exec('/bin/old');\n+$keep = 1;\n cacti_exec('/bin/context');\n"
+        )
         self.assertEqual(core_compat.check(self.core, "1.2.29", diff, PLUGIN)["hits"], [])
 
     def test_non_php_files_are_ignored(self):
@@ -228,8 +273,10 @@ class CheckTest(unittest.TestCase):
         return tmp
 
     def test_guard_and_wrapper_are_borderline(self):
-        text = ("<?php\nif (function_exists('cacti_exec')) {\n\tcacti_exec('/bin/true');\n}\n"
-                "call_user_func('cacti_exec', '/bin/true');\n")
+        text = (
+            "<?php\nif (function_exists('cacti_exec')) {\n\tcacti_exec('/bin/true');\n}\n"
+            "call_user_func('cacti_exec', '/bin/true');\n"
+        )
         plugin = self.borderline_plugin({"guarded.php": text})
         report = core_compat.check(self.core, "1.2.29", new_file_diff("guarded.php", text), plugin)
         undefined = [h for h in report["hits"] if h["kind"] == "undefined"]
@@ -238,8 +285,10 @@ class CheckTest(unittest.TestCase):
         self.assertIn("called through a callable string", undefined[1]["reasons"])
 
     def test_plugin_definition_is_borderline(self):
-        polyfill = ("<?php\nif (!function_exists('cacti_exec')) {\n"
-                    "\tfunction cacti_exec($binary, array $args = array()) { return exec($binary); }\n}\n")
+        polyfill = (
+            "<?php\nif (!function_exists('cacti_exec')) {\n"
+            "\tfunction cacti_exec($binary, array $args = array()) { return exec($binary); }\n}\n"
+        )
         caller = "<?php\ncacti_exec('/bin/true');\n"
         plugin = self.borderline_plugin({"polyfill.php": polyfill, "caller.php": caller})
         report = core_compat.check(self.core, "1.2.29", new_file_diff("caller.php", caller), plugin)
@@ -265,19 +314,24 @@ class CheckRegressionTest(unittest.TestCase):
         self.assertEqual(report["hits"], [])
 
     def test_hunk_starting_inside_a_string(self):
-        head = ("<?php\n$sql = \"SELECT id\n\tFROM host\n\tWHERE a = 'b'\n\tAND f\";\n"
-                "cacti_exec('ls', array(), $o);\n")
-        diff = ("diff --git a/a.php b/a.php\n--- a/a.php\n+++ b/a.php\n@@ -4,2 +4,3 @@\n"
-                " \tWHERE a = 'b'\n \tAND f\";\n+cacti_exec('ls', array(), $o);\n")
+        head = "<?php\n$sql = \"SELECT id\n\tFROM host\n\tWHERE a = 'b'\n\tAND f\";\ncacti_exec('ls', array(), $o);\n"
+        diff = (
+            "diff --git a/a.php b/a.php\n--- a/a.php\n+++ b/a.php\n@@ -4,2 +4,3 @@\n"
+            " \tWHERE a = 'b'\n \tAND f\";\n+cacti_exec('ls', array(), $o);\n"
+        )
         report = self.run_check("a.php", head, diff)
         self.assertEqual([(h["line"], h["kind"]) for h in report["hits"]], [(6, "undefined")])
 
     def test_docblock_and_inline_html_lines_are_not_code(self):
-        head = ("<?php\n/**\n * Plugin helpers.\n *\n * Wraps cacti_exec($c) for the poller.\n */\n"
-                "function a() {}\n?>\n<p>Run cacti_exec(now) from the console.</p>\n")
-        diff = ("diff --git a/a.php b/a.php\n--- a/a.php\n+++ b/a.php\n@@ -4,3 +4,4 @@\n"
-                " *\n+ * Wraps cacti_exec($c) for the poller.\n */\n function a() {}\n"
-                "@@ -7,1 +8,2 @@\n ?>\n+<p>Run cacti_exec(now) from the console.</p>\n")
+        head = (
+            "<?php\n/**\n * Plugin helpers.\n *\n * Wraps cacti_exec($c) for the poller.\n */\n"
+            "function a() {}\n?>\n<p>Run cacti_exec(now) from the console.</p>\n"
+        )
+        diff = (
+            "diff --git a/a.php b/a.php\n--- a/a.php\n+++ b/a.php\n@@ -4,3 +4,4 @@\n"
+            " *\n+ * Wraps cacti_exec($c) for the poller.\n */\n function a() {}\n"
+            "@@ -7,1 +8,2 @@\n ?>\n+<p>Run cacti_exec(now) from the console.</p>\n"
+        )
         self.assertEqual(self.run_check("a.php", head, diff)["hits"], [])
 
     def test_head_file_that_does_not_match_the_diff_falls_back_to_hunks(self):
@@ -340,8 +394,10 @@ class DiffParsingTest(unittest.TestCase):
         return root
 
     def test_body_line_that_looks_like_a_header_does_not_switch_files(self):
-        diff = ("diff --git a/a.php b/a.php\n--- a/a.php\n+++ b/a.php\n@@ -0,0 +1,3 @@\n"
-                "+<?php\n+++ b/README.txt\n+cacti_exec('ls', array(), $o);\n")
+        diff = (
+            "diff --git a/a.php b/a.php\n--- a/a.php\n+++ b/a.php\n@@ -0,0 +1,3 @@\n"
+            "+<?php\n+++ b/README.txt\n+cacti_exec('ls', array(), $o);\n"
+        )
         hunks = core_compat.parse_diff(diff)
         self.assertEqual([path for path, _ in hunks], ["a.php"])
         self.assertEqual(hunks[0][1][1], (2, "++ b/README.txt", True))
@@ -349,15 +405,21 @@ class DiffParsingTest(unittest.TestCase):
         self.assertEqual([(h["line"], h["kind"]) for h in report["hits"]], [(3, "undefined")])
 
     def test_header_lines_outside_a_file_header_fail_closed(self):
-        diff = ("diff --git a/a.php b/a.php\n--- a/a.php\n+++ b/a.php\n@@ -0,0 +1,1 @@\n+<?php\n"
-                "+++ b/README.txt\n@@ -0,0 +1,1 @@\n+cacti_exec('ls');\n")
+        diff = (
+            "diff --git a/a.php b/a.php\n--- a/a.php\n+++ b/a.php\n@@ -0,0 +1,1 @@\n+<?php\n"
+            "+++ b/README.txt\n@@ -0,0 +1,1 @@\n+cacti_exec('ls');\n"
+        )
         with self.assertRaises(core_compat.DiffError):
             core_compat.parse_diff(diff)
 
     def test_malformed_hunks_fail_closed(self):
         head = "diff --git a/a.php b/a.php\n--- a/a.php\n+++ b/a.php\n"
-        for body in ("@@ -0,0 +1,2 @@\n+<?php\n", "@@ -0,0 +1,1 @@\n*<?php\n", "@@ bogus @@\n+x\n",
-                     "@@ -1,1 +1,1 @@\n\n"):
+        for body in (
+            "@@ -0,0 +1,2 @@\n+<?php\n",
+            "@@ -0,0 +1,1 @@\n*<?php\n",
+            "@@ bogus @@\n+x\n",
+            "@@ -1,1 +1,1 @@\n\n",
+        ):
             with self.subTest(body=body), self.assertRaises(core_compat.DiffError):
                 core_compat.parse_diff(head + body)
 
@@ -431,16 +493,41 @@ class DiffParsingTest(unittest.TestCase):
     def test_name_with_a_space_from_real_git(self):
         repo = self.plugin / "repo"
         repo.mkdir()
-        git = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.invalid",
-               "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null"]
+        git = [
+            "git",
+            "-C",
+            str(repo),
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "core.hooksPath=/dev/null",
+        ]
         subprocess.run([*git, "init", "-q"], check=True)
         subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "base"], check=True)
         (repo / "foo bar.php").write_text("<?php\ncacti_exec('ls', array(), $o);\n")
         subprocess.run([*git, "add", "foo bar.php"], check=True)
         subprocess.run([*git, "commit", "-q", "-m", "add"], check=True)
-        diff = subprocess.run([*git, "-c", "core.quotePath=false", "diff", "--text", "--no-ext-diff",
-                               "--no-textconv", "--no-color", "--src-prefix=a/", "--dst-prefix=b/", "HEAD~1...HEAD"],
-                              check=True, capture_output=True).stdout.decode()
+        diff = subprocess.run(
+            [
+                *git,
+                "-c",
+                "core.quotePath=false",
+                "diff",
+                "--text",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--no-color",
+                "--src-prefix=a/",
+                "--dst-prefix=b/",
+                "HEAD~1...HEAD",
+            ],
+            check=True,
+            capture_output=True,
+        ).stdout.decode()
         self.assertIn("+++ b/foo bar.php\t", diff)
         report = core_compat.check(self.core, "1.2.29", diff, repo)
         self.assertEqual([(h["file"], h["kind"]) for h in report["hits"]], [("foo bar.php", "undefined")])
@@ -457,12 +544,33 @@ class DiffParsingTest(unittest.TestCase):
         secret = "sk-test-0123456789abcdef"
         with mock.patch.dict(core_compat.os.environ, {"ANTHROPIC_API_KEY": secret, "OTHER_TOKEN": "ghs_abcdefgh123"}):
             self.assertNotIn(secret, core_compat.clean_reason(f"the key is {secret}"))
-            report = {"compat": None, "refs": {}, "branches_in_range": [], "notes": [], "judge_note": None,
-                      "hits": [{"id": "H1", "file": "a.php", "line": 1, "function": "f", "kind": "undefined",
-                                "branches": [], "detail": f"leak {secret} ghs_abcdefgh123", "borderline": False,
-                                "reasons": [], "verdict": None, "verdict_reason": None}]}
-            with tempfile.NamedTemporaryFile("r", suffix=".md") as summary, redirect_stdout(io.StringIO()), \
-                    redirect_stderr(io.StringIO()):
+            report = {
+                "compat": None,
+                "refs": {},
+                "branches_in_range": [],
+                "notes": [],
+                "judge_note": None,
+                "hits": [
+                    {
+                        "id": "H1",
+                        "file": "a.php",
+                        "line": 1,
+                        "function": "f",
+                        "kind": "undefined",
+                        "branches": [],
+                        "detail": f"leak {secret} ghs_abcdefgh123",
+                        "borderline": False,
+                        "reasons": [],
+                        "verdict": None,
+                        "verdict_reason": None,
+                    }
+                ],
+            }
+            with (
+                tempfile.NamedTemporaryFile("r", suffix=".md") as summary,
+                redirect_stdout(io.StringIO()),
+                redirect_stderr(io.StringIO()),
+            ):
                 core_compat.publish(report, False, "", "", "", summary.name)
                 text = Path(summary.name).read_text()
         self.assertNotIn(secret, text)
@@ -494,11 +602,18 @@ class JudgeAndPublishTest(unittest.TestCase):
         self.assertIn("No model API key", report["judge_note"])
 
     def test_verdicts_are_applied_and_sanitized(self):
-        reply = json.dumps({"verdicts": [
-            {"id": self.borderline[0], "verdict": "compatible",
-             "reason": "Guarded on line 2 [see](https://evil.example) @someone <b>x</b>"},
-            {"id": "H999", "verdict": "compatible", "reason": "unknown id"},
-        ]})
+        reply = json.dumps(
+            {
+                "verdicts": [
+                    {
+                        "id": self.borderline[0],
+                        "verdict": "compatible",
+                        "reason": "Guarded on line 2 [see](https://evil.example) @someone <b>x</b>",
+                    },
+                    {"id": "H999", "verdict": "compatible", "reason": "unknown id"},
+                ]
+            }
+        )
         with mock.patch.object(core_compat, "call_model", return_value=reply) as call:
             report = core_compat.judge(self.report, self.plugin, self.diff, "", "prompt", "key", "m")
         message = call.call_args.args[3]
@@ -513,10 +628,14 @@ class JudgeAndPublishTest(unittest.TestCase):
 
     def test_bad_model_reply_leaves_hits_unjudged(self):
         for reply in ("no json here", '{"verdicts": 5}', "[1, 2]", '{"verdicts": [{"id": 1}]}'):
-            with self.subTest(reply=reply), mock.patch.object(core_compat, "call_model", return_value=reply), \
-                    redirect_stderr(io.StringIO()):
-                report = core_compat.judge(json.loads(json.dumps(self.report)), self.plugin, self.diff, "",
-                                           "prompt", "key", "m")
+            with (
+                self.subTest(reply=reply),
+                mock.patch.object(core_compat, "call_model", return_value=reply),
+                redirect_stderr(io.StringIO()),
+            ):
+                report = core_compat.judge(
+                    json.loads(json.dumps(self.report)), self.plugin, self.diff, "", "prompt", "key", "m"
+                )
                 self.assertTrue(all(h["verdict"] is None for h in report["hits"]))
 
     def test_fence_cannot_be_closed_by_input(self):
@@ -524,8 +643,11 @@ class JudgeAndPublishTest(unittest.TestCase):
         self.assertEqual(fenced.count("</untrusted_diff>"), 1)
 
     def publish(self, report, blocking):
-        with tempfile.NamedTemporaryFile("r", suffix=".md") as summary, redirect_stdout(io.StringIO()) as out, \
-                redirect_stderr(io.StringIO()):
+        with (
+            tempfile.NamedTemporaryFile("r", suffix=".md") as summary,
+            redirect_stdout(io.StringIO()) as out,
+            redirect_stderr(io.StringIO()),
+        ):
             status = core_compat.publish(report, blocking, "", "", "", summary.name)
             return status, Path(summary.name).read_text(), out.getvalue()
 

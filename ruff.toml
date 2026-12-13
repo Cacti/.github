@@ -1,0 +1,11 @@
+# Python tooling in scripts/ and tests/python/. The same rules as Cacti's
+# own ruff.toml.
+include = ["scripts/**/*.py", "tests/python/**/*.py"]
+line-length = 120
+target-version = "py312"
+
+[lint]
+select = ["E4", "E7", "E9", "F"]
+
+[format]
+quote-style = "preserve"

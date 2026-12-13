@@ -27,7 +27,6 @@ where Cacti does not.
 
 import argparse
 import json
-import os
 import re
 import subprocess
 import sys
@@ -53,12 +52,13 @@ CLASS_KEYWORDS = {"class", "interface", "trait", "enum"}
 # Lexer
 # ---------------------------------------------------------------------------
 
+
 class Token:
     __slots__ = ("kind", "text", "line")
 
     def __init__(self, kind, text, line):
-        self.kind = kind    # name, var, str, num, op
-        self.text = text    # for str: the literal's value when it is constant
+        self.kind = kind  # name, var, str, num, op
+        self.text = text  # for str: the literal's value when it is constant
         self.line = line
 
     def __repr__(self):
@@ -146,7 +146,7 @@ def tokenize(source, php_mode=False):
                 if source[j] == "$" or source.startswith("{$", j):
                     dynamic = True
                 j += 1
-            raw = source[i + 1:j]
+            raw = source[i + 1 : j]
             tokens.append(Token("str", None if dynamic or "\\" in raw else raw, line))
             line += raw.count("\n")
             i = j + 1
@@ -263,7 +263,7 @@ def find_functions(source):
     """
     tokens = tokenize(source)
     found = {}
-    scopes = []          # one label per open brace: "class", "guard:<name>" or ""
+    scopes = []  # one label per open brace: "class", "guard:<name>" or ""
     pending_class = False
     pending_guard = None
     namespaced = False
@@ -282,8 +282,13 @@ def find_functions(source):
                     pending_class = True
             elif low == "namespace" and k + 1 < len(tokens) and tokens[k + 1].kind == "name":
                 namespaced = True
-            elif low == "function_exists" and k + 3 < len(tokens) \
-                    and tokens[k + 1].text == "(" and tokens[k + 2].kind == "str" and tokens[k + 3].text == ")":
+            elif (
+                low == "function_exists"
+                and k + 3 < len(tokens)
+                and tokens[k + 1].text == "("
+                and tokens[k + 2].kind == "str"
+                and tokens[k + 3].text == ")"
+            ):
                 if tokens[k + 2].text:
                     pending_guard = tokens[k + 2].text.lower()
             elif low == "function" and not (prev and prev.kind == "name" and prev.text.lower() == "use"):
@@ -295,17 +300,20 @@ def find_functions(source):
                     close = matching_paren(tokens, j + 1)
                     in_class = "class" in scopes
                     if close > 0 and not in_class and not namespaced and "\\" not in name_token.text:
-                        params = parse_params(tokens[j + 2:close])
+                        params = parse_params(tokens[j + 2 : close])
                         min_args, max_args = arg_bounds(params)
                         name = name_token.text.lower()
                         guard = f"guard:{name}"
-                        found.setdefault(name, {
-                            "params": params,
-                            "min_args": min_args,
-                            "max_args": max_args,
-                            "guarded": guard in scopes,
-                            "line": name_token.line,
-                        })
+                        found.setdefault(
+                            name,
+                            {
+                                "params": params,
+                                "min_args": min_args,
+                                "max_args": max_args,
+                                "guarded": guard in scopes,
+                                "line": name_token.line,
+                            },
+                        )
                     if close > 0:
                         k = close
         elif t.kind == "op":
@@ -350,8 +358,19 @@ def fetch_ref(repo, ref, expected_commit, dest):
     git("remote", "add", "origin", repo, cwd=dest)
     # Cone mode always includes the files at the root of the tree.
     git("sparse-checkout", "set", "--cone", "lib", "include", cwd=dest)
-    git("-c", "protocol.version=2", "fetch", "--quiet", "--no-tags", "--depth", "1",
-        "--filter=blob:none", "origin", ref, cwd=dest)
+    git(
+        "-c",
+        "protocol.version=2",
+        "fetch",
+        "--quiet",
+        "--no-tags",
+        "--depth",
+        "1",
+        "--filter=blob:none",
+        "origin",
+        ref,
+        cwd=dest,
+    )
     git("-c", "advice.detachedHead=false", "checkout", "--quiet", "FETCH_HEAD", cwd=dest)
     commit = git("rev-parse", "HEAD", cwd=dest)
     if expected_commit and commit != expected_commit:
@@ -398,7 +417,8 @@ def scan_tree(root):
 def main(argv=None):
     parser = argparse.ArgumentParser(
         description="List the global functions Cacti core defines on each supported branch, "
-                    "in core-compat/core-functions.json under the working directory.")
+        "in core-compat/core-functions.json under the working directory."
+    )
     parser.add_argument("--repo", default=DEFAULT_REPO, help="Cacti/cacti clone URL")
     args = parser.parse_args(argv)
 

@@ -7,7 +7,8 @@
 # | of the License, or (at your option) any later version.                  |
 # +-------------------------------------------------------------------------+
 
-# Lints the shared workflows and actions and runs the tests/*.sh checks.
+# Lints the shared workflows and actions, runs the tests/*.sh checks and
+# checks the Python tooling with Ruff and Pyright.
 
 name: Workflow Checks
 
@@ -56,3 +57,37 @@ jobs:
             bash "$test"
             echo "::endgroup::"
           done
+
+  python:
+    name: Ruff and Pyright
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+
+      # Both tools are installed from hash-locked files: Ruff from
+      # .github/requirements-ci.txt and Pyright from .github/pyright.
+      - name: Install Ruff and Pyright
+        run: |
+          set -euo pipefail
+          python3 -m pip install --only-binary=:all: --require-hashes --disable-pip-version-check -r .github/requirements-ci.txt
+          npm ci --prefix .github/pyright --ignore-scripts --no-audit --no-fund
+
+      # Scope and rules live in ruff.toml and pyrightconfig.json.
+      - name: Run Ruff
+        run: |
+          set -euo pipefail
+          python3 -m ruff check
+          python3 -m ruff format --check
+
+      - name: Run Pyright
+        run: .github/pyright/node_modules/.bin/pyright

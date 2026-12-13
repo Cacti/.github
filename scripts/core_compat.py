@@ -34,6 +34,7 @@ from .core_functions import FUNCTIONS, WORK, find_functions, matching_paren, spl
 COMMENT_MARKER = "<!-- cacti-core-compat -->"
 
 # Names followed by "(" that are language constructs, not function calls.
+# fmt: off
 NOT_CALLS = {
     "array", "list", "isset", "empty", "unset", "eval", "exit", "die", "echo", "print",
     "include", "include_once", "require", "require_once", "return", "if", "elseif",
@@ -43,10 +44,10 @@ NOT_CALLS = {
     "finally", "goto", "namespace", "class", "interface", "trait", "enum", "extends",
     "implements", "abstract", "final", "private", "protected", "public", "readonly", "var",
 }
+# fmt: on
 
 # Callable-string wrappers: the core function name is a string argument.
-WRAPPERS = {"call_user_func", "call_user_func_array", "is_callable", "forward_static_call",
-            "forward_static_call_array"}
+WRAPPERS = {"call_user_func", "call_user_func_array", "is_callable", "forward_static_call", "forward_static_call_array"}
 
 PHP_SUFFIXES = (".php", ".inc")
 
@@ -54,6 +55,7 @@ PHP_SUFFIXES = (".php", ".inc")
 # ---------------------------------------------------------------------------
 # INFO and version ranges
 # ---------------------------------------------------------------------------
+
 
 def read_compat(info_text):
     """Return the compat value from an INFO file's [info] section, or None."""
@@ -106,6 +108,7 @@ def in_range(compat, version):
 # Diff parsing and call extraction
 # ---------------------------------------------------------------------------
 
+
 class DiffError(ValueError):
     """The diff cannot be checked safely; the check fails rather than pass."""
 
@@ -131,12 +134,12 @@ def unquote_path(text):
             out += c.encode("utf-8")
             i += 1
             continue
-        nxt = body[i + 1:i + 2]
+        nxt = body[i + 1 : i + 2]
         if nxt in _C_ESCAPES:
             out.append(_C_ESCAPES[nxt])
             i += 2
-        elif re.fullmatch(r"[0-3][0-7]{2}", body[i + 1:i + 4]):
-            out.append(int(body[i + 1:i + 4], 8))
+        elif re.fullmatch(r"[0-3][0-7]{2}", body[i + 1 : i + 4]):
+            out.append(int(body[i + 1 : i + 4], 8))
             i += 4
         else:
             raise DiffError("malformed quoted path")
@@ -144,13 +147,15 @@ def unquote_path(text):
 
 
 _HUNK = re.compile(r"^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
+
+
 def binary_names(line):
     """For a "Binary files A and B differ" line, every way to read it as two
     names, since a name may itself contain " and "; otherwise []."""
     prefix, suffix = "Binary files ", " differ"
     if not (line.startswith(prefix) and line.endswith(suffix)):
         return []
-    parts = line[len(prefix):-len(suffix)].split(" and ")
+    parts = line[len(prefix) : -len(suffix)].split(" and ")
     return [(" and ".join(parts[:k]), " and ".join(parts[k:])) for k in range(1, len(parts))]
 
 
@@ -235,7 +240,7 @@ def count_args(tokens, open_index):
     close = matching_paren(tokens, open_index)
     if close < 0:
         return None, None
-    args = split_top_level(tokens[open_index + 1:close])
+    args = split_top_level(tokens[open_index + 1 : close])
     for arg in args:
         if arg and arg[0].kind == "op" and arg[0].text == "...":
             return None, close
@@ -294,6 +299,7 @@ def extract_calls(path, hunks, source=None):
 # Plugin context
 # ---------------------------------------------------------------------------
 
+
 def read_plugin_file(plugin_dir, rel):
     """Return the text of a regular file inside the plugin checkout, or None.
 
@@ -303,8 +309,11 @@ def read_plugin_file(plugin_dir, rel):
     root = Path(plugin_dir).resolve()
     path = root / rel
     try:
-        if any(p.is_symlink() for p in [path, *path.parents] if p != root and root in p.parents) \
-                or not path.is_file() or root not in path.resolve().parents:
+        if (
+            any(p.is_symlink() for p in [path, *path.parents] if p != root and root in p.parents)
+            or not path.is_file()
+            or root not in path.resolve().parents
+        ):
             return None
         # Bytes, not text mode: universal newlines would turn a lone CR into
         # a line break that git and PHP do not see.
@@ -330,9 +339,14 @@ def plugin_context(plugin_dir):
         names = set()
         tokens = tokenize(source)
         for k, t in enumerate(tokens):
-            if t.kind == "name" and t.text.lower() in ("function_exists", "is_callable") \
-                    and k + 2 < len(tokens) and tokens[k + 1].text == "(" and tokens[k + 2].kind == "str" \
-                    and tokens[k + 2].text:
+            if (
+                t.kind == "name"
+                and t.text.lower() in ("function_exists", "is_callable")
+                and k + 2 < len(tokens)
+                and tokens[k + 1].text == "("
+                and tokens[k + 2].kind == "str"
+                and tokens[k + 2].text
+            ):
                 names.add(tokens[k + 2].text.lstrip("\\").lower())
         if names:
             guards[rel] = names
@@ -353,9 +367,15 @@ def context_lines(plugin_dir, path, line, radius=6):
 # check
 # ---------------------------------------------------------------------------
 
+
 def signature(entry):
-    return ", ".join(("&" if p["by_ref"] else "") + ("..." if p["variadic"] else "") + p["name"]
-                     + (" = ..." if p["optional"] else "") for p in entry["params"])
+    return ", ".join(
+        ("&" if p["by_ref"] else "")
+        + ("..." if p["variadic"] else "")
+        + p["name"]
+        + (" = ..." if p["optional"] else "")
+        for p in entry["params"]
+    )
 
 
 def safe_path(path):
@@ -386,8 +406,11 @@ def moved_parameter(entries, argc):
 def core_api(ref):
     """Functions a plugin can call: those in lib/ and include/. Functions in
     core's root page scripts exist only while that page runs."""
-    return {name: entry for name, entry in ref["functions"].items()
-            if entry.get("file", "lib/").startswith(("lib/", "include/"))}
+    return {
+        name: entry
+        for name, entry in ref["functions"].items()
+        if entry.get("file", "lib/").startswith(("lib/", "include/"))
+    }
 
 
 def check(core, compat, diff_text, plugin_dir):
@@ -424,8 +447,13 @@ def check(core, compat, diff_text, plugin_dir):
             problems = []
             missing = [b for b in branches if name not in api[b]]
             if missing:
-                problems.append(("undefined", missing, f"`{name}()` is not defined in Cacti core on "
-                                 + ", ".join(f"`{b}`" for b in missing)))
+                problems.append(
+                    (
+                        "undefined",
+                        missing,
+                        f"`{name}()` is not defined in Cacti core on " + ", ".join(f"`{b}`" for b in missing),
+                    )
+                )
             present = [b for b in branches if name in api[b]]
             argc = call["argc"]
             bad = []
@@ -435,15 +463,26 @@ def check(core, compat, diff_text, plugin_dir):
                     if argc < entry["min_args"] or (entry["max_args"] is not None and argc > entry["max_args"]):
                         bad.append(b)
                 if bad:
-                    problems.append(("arity", bad, f"`{name}()` is called with {argc} argument(s); "
-                                     + "; ".join(f"`{b}` takes ({signature(api[b][name])})" for b in bad)))
+                    problems.append(
+                        (
+                            "arity",
+                            bad,
+                            f"`{name}()` is called with {argc} argument(s); "
+                            + "; ".join(f"`{b}` takes ({signature(api[b][name])})" for b in bad),
+                        )
+                    )
             moved = None if bad else moved_parameter([(b, api[b][name]) for b in present], argc)
             if moved:
                 param, where = moved
                 places = ", ".join(f"{i + 1} on `{b}`" for b, i in where.items())
                 count = "an unknown number of" if argc is None else str(argc)
-                problems.append(("signature", sorted(where, key=present.index),
-                                 f"`{param}` of `{name}()` is parameter {places}, and the call passes {count} argument(s)"))
+                problems.append(
+                    (
+                        "signature",
+                        sorted(where, key=present.index),
+                        f"`{param}` of `{name}()` is parameter {places}, and the call passes {count} argument(s)",
+                    )
+                )
 
             for kind, affected, detail in problems:
                 key = (path, call["line"], name, kind)
@@ -461,19 +500,21 @@ def check(core, compat, diff_text, plugin_dir):
                     reasons.append("called through a callable string")
                 if kind == "signature" and argc is None:
                     reasons.append("the argument count is not visible in the diff")
-                hits.append({
-                    "id": f"H{len(hits) + 1}",
-                    "file": path,
-                    "line": call["line"],
-                    "function": name,
-                    "kind": kind,
-                    "branches": affected,
-                    "detail": detail,
-                    "borderline": bool(reasons),
-                    "reasons": reasons,
-                    "verdict": None,
-                    "verdict_reason": None,
-                })
+                hits.append(
+                    {
+                        "id": f"H{len(hits) + 1}",
+                        "file": path,
+                        "line": call["line"],
+                        "function": name,
+                        "kind": kind,
+                        "branches": affected,
+                        "detail": detail,
+                        "borderline": bool(reasons),
+                        "reasons": reasons,
+                        "verdict": None,
+                        "verdict_reason": None,
+                    }
+                )
 
     return {
         "compat": compat,
@@ -504,32 +545,38 @@ def build_judge_message(report, plugin_dir, diff_text, info_text):
     for hit in report["hits"]:
         if not hit["borderline"]:
             continue
-        items.append({
-            "id": hit["id"],
-            "file": hit["file"],
-            "line": hit["line"],
-            "function": hit["function"],
-            "kind": hit["kind"],
-            "branches": hit["branches"],
-            "detail": hit["detail"],
-            "why_borderline": hit["reasons"],
-            "context": context_lines(plugin_dir, hit["file"], hit["line"]),
-        })
-    return "\n\n".join([
-        "Core branches inside the plugin's compat range: " + ", ".join(report["branches_in_range"]),
-        fence("untrusted_plugin_info", info_text[:4000]),
-        fence("untrusted_hits", json.dumps(items, indent=1)),
-        fence("untrusted_diff", diff_text[:60000]),
-    ])
+        items.append(
+            {
+                "id": hit["id"],
+                "file": hit["file"],
+                "line": hit["line"],
+                "function": hit["function"],
+                "kind": hit["kind"],
+                "branches": hit["branches"],
+                "detail": hit["detail"],
+                "why_borderline": hit["reasons"],
+                "context": context_lines(plugin_dir, hit["file"], hit["line"]),
+            }
+        )
+    return "\n\n".join(
+        [
+            "Core branches inside the plugin's compat range: " + ", ".join(report["branches_in_range"]),
+            fence("untrusted_plugin_info", info_text[:4000]),
+            fence("untrusted_hits", json.dumps(items, indent=1)),
+            fence("untrusted_diff", diff_text[:60000]),
+        ]
+    )
 
 
 def call_model(api_key, model, system_prompt, message, timeout=300):
-    payload = json.dumps({
-        "model": model,
-        "max_tokens": 16000,
-        "system": system_prompt,
-        "messages": [{"role": "user", "content": message}],
-    }).encode()
+    payload = json.dumps(
+        {
+            "model": model,
+            "max_tokens": 16000,
+            "system": system_prompt,
+            "messages": [{"role": "user", "content": message}],
+        }
+    ).encode()
     request = urllib.request.Request(
         "https://api.anthropic.com/v1/messages",
         data=payload,
@@ -548,8 +595,9 @@ def redact(text):
     """Remove secret values from text that reaches the comment or summary:
     the API key, the token, and any other secret-looking environment value."""
     for name, value in os.environ.items():
-        if len(value) >= 8 and (name in ("ANTHROPIC_API_KEY", "GITHUB_TOKEN")
-                                or re.search(r"KEY|TOKEN|SECRET|PASSWORD", name)):
+        if len(value) >= 8 and (
+            name in ("ANTHROPIC_API_KEY", "GITHUB_TOKEN") or re.search(r"KEY|TOKEN|SECRET|PASSWORD", name)
+        ):
             text = text.replace(value, "[redacted]")
     return text
 
@@ -589,7 +637,9 @@ def judge(report, plugin_dir, diff_text, info_text, prompt_text, api_key, model)
         report["judge_note"] = None
         return report
     if not api_key:
-        report["judge_note"] = "No model API key is available to this run, so borderline hits are listed without a verdict."
+        report["judge_note"] = (
+            "No model API key is available to this run, so borderline hits are listed without a verdict."
+        )
         return report
     try:
         reply = call_model(api_key, model, prompt_text, build_judge_message(report, plugin_dir, diff_text, info_text))
@@ -609,6 +659,7 @@ def judge(report, plugin_dir, diff_text, info_text, prompt_text, api_key, model)
 # publish
 # ---------------------------------------------------------------------------
 
+
 def confirmed(hit):
     """A hit the check settled by itself, or the model confirmed."""
     return not hit["borderline"] or hit["verdict"] == "incompatible"
@@ -626,14 +677,18 @@ def render(report):
     lines = [COMMENT_MARKER, "## Core compatibility", ""]
     compat = safe_path(report["compat"]) if report["compat"] else "(none)"
     refs = ", ".join(f"`{name}` ({ref['version']})" for name, ref in report["refs"].items())
-    lines.append(f"Plugin compat: `{compat}`. Core branches checked: {refs}. "
-                 f"In range: {', '.join(f'`{b}`' for b in report['branches_in_range']) or 'none'}.")
+    lines.append(
+        f"Plugin compat: `{compat}`. Core branches checked: {refs}. "
+        f"In range: {', '.join(f'`{b}`' for b in report['branches_in_range']) or 'none'}."
+    )
     for note in report.get("notes", []):
         lines += ["", note]
     lines.append("")
     hits = report["hits"]
     if not hits:
-        lines.append("No changed line calls a core function that is missing or has a different signature on a branch in range.")
+        lines.append(
+            "No changed line calls a core function that is missing or has a different signature on a branch in range."
+        )
     else:
         lines.append("| | Location | Finding | Notes |")
         lines.append("| --- | --- | --- | --- |")
@@ -647,22 +702,32 @@ def render(report):
                 if hit["verdict_reason"]:
                     notes += f". Model: {hit['verdict_reason']}"
             detail = hit["detail"].replace("|", "\\|")
-            lines.append(f"| {mark} | `{safe_path(hit['file'])}:{hit['line']}` | {detail} | {notes.replace('|', '/')} |")
+            lines.append(
+                f"| {mark} | `{safe_path(hit['file'])}:{hit['line']}` | {detail} | {notes.replace('|', '/')} |"
+            )
     if report.get("judge_note"):
         lines += ["", report["judge_note"]]
-    lines += ["", "Advisory check from the shared `core-compat.yml` workflow. When the caller makes it blocking, "
-              "every hit counts except those the model judged compatible."]
+    lines += [
+        "",
+        "Advisory check from the shared `core-compat.yml` workflow. When the caller makes it blocking, "
+        "every hit counts except those the model judged compatible.",
+    ]
     return "\n".join(lines) + "\n"
 
 
 def github_request(method, url, token, payload=None):
     data = json.dumps(payload).encode() if payload is not None else None
-    request = urllib.request.Request(url, data=data, method=method, headers={
-        "Authorization": f"Bearer {token}",
-        "Accept": "application/vnd.github+json",
-        "X-GitHub-Api-Version": "2022-11-28",
-        "Content-Type": "application/json",
-    })
+    request = urllib.request.Request(
+        url,
+        data=data,
+        method=method,
+        headers={
+            "Authorization": f"Bearer {token}",
+            "Accept": "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28",
+            "Content-Type": "application/json",
+        },
+    )
     with urllib.request.urlopen(request, timeout=30) as response:
         return json.loads(response.read() or b"null")
 
@@ -675,8 +740,15 @@ def upsert_comment(repo, pr_number, token, body, has_hits):
         batch = github_request("GET", f"{base}?per_page=100&page={page}", token)
         if not batch:
             break
-        existing = next((c for c in batch if COMMENT_MARKER in (c.get("body") or "")
-                         and (c.get("user") or {}).get("login") == "github-actions[bot]"), None)
+        existing = next(
+            (
+                c
+                for c in batch
+                if COMMENT_MARKER in (c.get("body") or "")
+                and (c.get("user") or {}).get("login") == "github-actions[bot]"
+            ),
+            None,
+        )
         page += 1
     if existing:
         github_request("PATCH", existing["url"], token, {"body": body})
@@ -699,8 +771,10 @@ def publish(report, blocking, repo, pr_number, token, summary_path):
             fh.write(body.replace(COMMENT_MARKER + "\n", ""))
     for hit in report["hits"]:
         level = "warning" if confirmed(hit) else "notice"
-        print(f"::{level} file={annotation_property(hit['file'])},line={hit['line']}::"
-              f"{annotation_text(hit['detail'].replace('`', ''))}")
+        print(
+            f"::{level} file={annotation_property(hit['file'])},line={hit['line']}::"
+            f"{annotation_text(hit['detail'].replace('`', ''))}"
+        )
     if token and repo and pr_number:
         try:
             upsert_comment(repo, pr_number, token, body, bool(report["hits"]))
@@ -731,7 +805,8 @@ PROMPT = Path(__file__).resolve().parent.parent / "prompts" / "core-compat.md"
 def main(argv=None):
     parser = argparse.ArgumentParser(
         description="Check a plugin pull request against the Cacti core functions it calls. Reads plugin/ and "
-                    "core-compat/ under the working directory.")
+        "core-compat/ under the working directory."
+    )
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("check")
     sub.add_parser("judge")
@@ -749,8 +824,10 @@ def main(argv=None):
             print(f"::error::core-compat cannot check this diff: {exc}", file=sys.stderr)
             return 1
         REPORT.write_text(json.dumps(report, indent=1) + "\n", encoding="utf-8")
-        print(f"{len(report['hits'])} hit(s), {sum(h['borderline'] for h in report['hits'])} borderline; "
-              f"compat {report['compat']!r}, in range: {', '.join(report['branches_in_range'])}")
+        print(
+            f"{len(report['hits'])} hit(s), {sum(h['borderline'] for h in report['hits'])} borderline; "
+            f"compat {report['compat']!r}, in range: {', '.join(report['branches_in_range'])}"
+        )
         return 0
 
     if not REPORT.is_file():
@@ -761,15 +838,26 @@ def main(argv=None):
 
     if args.command == "judge":
         info_text = read_plugin_file(PLUGIN, os.environ.get("PLUGIN_INFO", "INFO")) or ""
-        report = judge(report, PLUGIN, DIFF.read_bytes().decode("utf-8", errors="replace"), info_text,
-                       PROMPT.read_text(encoding="utf-8"), os.environ.get("ANTHROPIC_API_KEY", ""),
-                       os.environ.get("CORE_COMPAT_MODEL", "claude-opus-5-5"))
+        report = judge(
+            report,
+            PLUGIN,
+            DIFF.read_bytes().decode("utf-8", errors="replace"),
+            info_text,
+            PROMPT.read_text(encoding="utf-8"),
+            os.environ.get("ANTHROPIC_API_KEY", ""),
+            os.environ.get("CORE_COMPAT_MODEL", "claude-opus-5-5"),
+        )
         REPORT.write_text(json.dumps(report, indent=1) + "\n", encoding="utf-8")
         return 0
 
-    return publish(report, args.blocking == "true", os.environ.get("GITHUB_REPOSITORY", ""),
-                   os.environ.get("PR_NUMBER", ""), os.environ.get("GITHUB_TOKEN", ""),
-                   os.environ.get("GITHUB_STEP_SUMMARY", ""))
+    return publish(
+        report,
+        args.blocking == "true",
+        os.environ.get("GITHUB_REPOSITORY", ""),
+        os.environ.get("PR_NUMBER", ""),
+        os.environ.get("GITHUB_TOKEN", ""),
+        os.environ.get("GITHUB_STEP_SUMMARY", ""),
+    )
 
 
 if __name__ == "__main__":
