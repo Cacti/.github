@@ -7,6 +7,7 @@ import contextlib
 import http.client
 import io
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -152,18 +153,24 @@ class ImageDigestTest(unittest.TestCase):
             'Every pinned image digest matches its tag.', cid.markdown({'stale': [], 'errors': [], 'current': []})
         )
 
-    def test_main_exit_status(self):
+    def test_main_prints_the_json_report(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             self.write(root, '.github/workflows/a.yml', f'image: mariadb:11.8@sha256:{OLD}\n')
-            out = root / 'r.json'
             registry = FakeRegistry({('registry-1.docker.io', 'library/mariadb', '11.8'): NEW})
-            with contextlib.redirect_stdout(io.StringIO()):
-                status = cid.main(['--root', tmp, '--json', str(out), '--markdown', str(root / 'r.md')], registry)
-                self.assertEqual(status, 0)
-                self.assertEqual(len(json.loads(out.read_text())['stale']), 1)
-                self.assertIn('mariadb:11.8', (root / 'r.md').read_text())
-                self.assertEqual(cid.main(['--root', tmp], FakeRegistry({})), 1)
+            cwd = os.getcwd()
+            try:
+                os.chdir(tmp)
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    self.assertEqual(cid.main([], registry), 0)
+                report = json.loads(out.getvalue())
+                self.assertEqual(len(report['stale']), 1)
+                self.assertIn('`mariadb:11.8`', report['markdown'])
+                with contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(cid.main([], FakeRegistry({})), 1)
+            finally:
+                os.chdir(cwd)
 
 
 if __name__ == '__main__':

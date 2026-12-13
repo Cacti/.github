@@ -77,9 +77,7 @@ mkdir -p "$tmp/repo/scripts"
 check_outputs() {
 	cat > "$tmp/repo/scripts/check_image_digests.py" <<-PY
 	import sys
-	args = dict(zip(sys.argv[1::2], sys.argv[2::2]))
-	open(args['--json'], 'w').write('{"stale": [1, 2], "errors": [1], "current": []}')
-	open(args['--markdown'], 'w').write('| a |\n| b |\n')
+	print(r'{"stale": [1, 2], "errors": [1], "current": [], "markdown": "| a |\\n| b |\\n"}')
 	sys.exit($1)
 	PY
 	: > "$tmp/output"

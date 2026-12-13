@@ -3,14 +3,14 @@
 Dependabot updates actions and lockfiles but not an image pinned as
 name:tag@sha256:digest inside a workflow run: script, a services: block or a
 document. This script finds every such reference in .github/workflows,
-actions/*/action.yml and docs/*.md, asks each registry anonymously which
-digest the tag points to now, and writes a JSON and a Markdown report of the
-references whose pinned digest differs.
+actions/*/action.yml and docs/*.md under the current directory, asks each
+registry anonymously which digest the tag points to now, and prints a JSON
+report: the stale, current and failed references, and the report as Markdown.
 
-Usage: check_image_digests.py [--root DIR] [--json FILE] [--markdown FILE]
+Usage: check_image_digests.py > report.json
 
 It exits 0 when it could check every image, whether or not some are stale,
-and 1 when a registry lookup failed; the reports cover both cases.
+and 1 when a registry lookup failed; the report covers both cases.
 
 Copyright (C) 2004-2026 The Cacti Group. GPL-2.0-or-later.
 """
@@ -100,7 +100,8 @@ def parse_challenge(header: str) -> dict[str, str]:
     scheme, _, params = header.partition(' ')
     if scheme.lower() != 'bearer':
         return {}
-    return {key.lower(): value for key, value in re.findall(r'(\w+)="([^"]*)"', params)}
+    # Bounded, so a long header cannot make the scan quadratic.
+    return {key.lower(): value for key, value in re.findall(r'([A-Za-z_]{1,32})="([^"]{0,2048})"', params)}
 
 
 Opener = Callable[[urllib.request.Request], tuple[int, dict[str, str], bytes]]
@@ -211,19 +212,14 @@ def markdown(report: dict[str, list[dict[str, object]]]) -> str:
 
 
 def main(argv: list[str] | None = None, opener: Opener = http_open) -> int:
-    parser = argparse.ArgumentParser(description='Report container image digests that no longer match their tags.')
-    parser.add_argument('--root', type=Path, default=Path.cwd())
-    parser.add_argument('--json', type=Path)
-    parser.add_argument('--markdown', type=Path)
-    args = parser.parse_args(argv)
+    parser = argparse.ArgumentParser(
+        description='Report container image digests that no longer match their tags, as JSON on stdout.'
+    )
+    parser.parse_args(argv)
 
-    report = check(find_references(args.root), opener)
-    if args.json:
-        args.json.write_text(json.dumps(report, indent=2) + '\n', encoding='utf-8')
-    body = markdown(report)
-    if args.markdown:
-        args.markdown.write_text(body, encoding='utf-8')
-    sys.stdout.write(body)
+    report = check(find_references(Path.cwd()), opener)
+    output = {**report, 'markdown': markdown(report)}
+    sys.stdout.write(json.dumps(output, indent=2) + '\n')
     return 1 if report['errors'] else 0
 
 

@@ -36,11 +36,11 @@ newer tag.
 ## Running it locally
 
 ```sh
-python3 scripts/check_image_digests.py --markdown /tmp/digests.md
+python3 scripts/check_image_digests.py | jq -r .markdown
 ```
 
-The script exits 1 when a lookup failed and 0 otherwise, whether or not any
-pin is stale.
+The script prints a JSON report and exits 1 when a lookup failed, 0
+otherwise, whether or not any pin is stale.
 
 ## Tests
 

@@ -48,9 +48,9 @@ jobs:
         run: |
           set -euo pipefail
           status=0
-          python3 scripts/check_image_digests.py --json "$RUNNER_TEMP/digests.json" \
-            --markdown "$RUNNER_TEMP/digests.md" || status=$?
+          python3 scripts/check_image_digests.py > "$RUNNER_TEMP/digests.json" || status=$?
           [ "$status" -le 1 ] || exit "$status"
+          jq -r '.markdown' "$RUNNER_TEMP/digests.json" > "$RUNNER_TEMP/digests.md"
           cat "$RUNNER_TEMP/digests.md" >> "$GITHUB_STEP_SUMMARY"
           delimiter="EOF_$(openssl rand -hex 16)"
           {
