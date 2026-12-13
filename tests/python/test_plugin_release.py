@@ -70,7 +70,11 @@ class RepoCase(unittest.TestCase):
         for child in self.tmp.iterdir():
             if child.name != ".git":
                 shutil.rmtree(child) if child.is_dir() else child.unlink()
-        shutil.copytree(FIXTURES / fixture, self.tmp, dirs_exist_ok=True)
+        # copy, not copy2: fixtures of one checkout share an mtime, and a file
+        # of the same size, mtime and reused inode looks unchanged to git's
+        # stat cache. Dropping the index makes git hash every file again.
+        shutil.copytree(FIXTURES / fixture, self.tmp, dirs_exist_ok=True, copy_function=shutil.copy)
+        (self.tmp / ".git" / "index").unlink(missing_ok=True)
         run_git(self.tmp, "add", "-A")
         text = message or f"commit {fixture}"
         if trailer:
