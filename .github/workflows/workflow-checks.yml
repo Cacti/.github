@@ -35,6 +35,9 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # tests/action-pins.sh checks that the internal action pins are
+          # commits on the base branch (origin/main or the PR's base).
+          fetch-depth: 0
 
       - name: Run actionlint
         run: |

@@ -36,6 +36,13 @@ runs:
         [[ "$CACTI_DIRECTORY" =~ ^[A-Za-z0-9_][A-Za-z0-9_./-]*$ && "$CACTI_DIRECTORY" != *..* ]] \
           || { echo "cacti-directory must be a relative path inside the workspace"; exit 1; }
 
+        # PHP must be installed first, for example with setup-php-composer:
+        # it runs the Cacti CLI installer.
+        if ! command -v php > /dev/null; then
+          echo "::error::php is not on PATH. Install PHP, for example with Cacti/.github/actions/setup-php-composer, before this action."
+          exit 1
+        fi
+
         cd "$GITHUB_WORKSPACE/$CACTI_DIRECTORY"
 
         sed -e 's/localhost/127.0.0.1/g' include/config.php.dist > include/config.php
