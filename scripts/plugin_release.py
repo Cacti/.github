@@ -1420,7 +1420,16 @@ def annotate(findings, blocking):
         level = f["severity"] if blocking else ("warning" if f["severity"] == ERROR else f["severity"])
         location = ""
         if f.get("file") and not f.get("ref", None) == "base":
-            location = f" file={f['file']}" + (f",line={f['line']}" if f.get("line") else "")
+            # Workflow command properties escape %, CR, LF, ":" and ",".
+            path = (
+                str(f["file"])
+                .replace("%", "%25")
+                .replace("\r", "%0D")
+                .replace("\n", "%0A")
+                .replace(":", "%3A")
+                .replace(",", "%2C")
+            )
+            location = f" file={path}" + (f",line={f['line']}" if f.get("line") else "")
         message = re.sub(r"[\r\n]", " ", f["message"]).replace("%", "%25")
         print(f"::{level}{location}::{message}")
 

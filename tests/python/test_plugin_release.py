@@ -614,6 +614,12 @@ class PublishTest(unittest.TestCase):
         self.assertIn("a patch bump; the changes need at least minor", summary)
         self.assertIn("`` CHANGELOG lists a feature: `x` \\| @someone ``", summary)
 
+    def test_annotation_escapes_the_file_property(self):
+        out = io.StringIO()
+        with redirect_stdout(out):
+            pr.annotate([pr.finding("php", pr.ERROR, "x", "a,b::c%.php", 3)], blocking=True)
+        self.assertEqual(out.getvalue().strip(), "::error file=a%2Cb%3A%3Ac%25.php,line=3::x")
+
     def test_repository_text_cannot_inject_markup(self):
         hostile = (
             "* feature: ![x](http://example.invalid/i.png) <img src=x onerror=alert(1)> "
