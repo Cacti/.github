@@ -55,7 +55,8 @@ PINNED_RELEASES = frozenset(
 # newest PHP its compat release supports. Sources, in Cacti/cacti:
 #   7.4  CHANGELOG 1.2.8 issue#3120 (PHP 7.4 incompatibilities)
 #   8.0  CHANGELOG 1.2.17 issue#4001 (Ensure Cacti can support PHP 8)
-#   8.1  .github/workflows/syntax.yml adds 8.1 at release/1.2.22; issue#4853
+#   8.1  CHANGELOG 1.2.22 issue#4853 (PHP 8.1 deprecation warnings); syntax.yml
+#        lints 8.1 from release/1.2.21, the release that adds the file
 #   8.2  .github/workflows/syntax.yml adds 8.2 at release/1.2.23; issue#5068
 #   8.3  CHANGELOG 1.2.27 issue#5622
 #   8.4  CHANGELOG 1.2.29 issue#5986
@@ -70,6 +71,10 @@ PHP_FIRST_CACTI = {
     (8, 4): (1, 2, 29),
     (8, 5): (1, 2, 31),
 }
+
+# The PHP that Cacti 1.3 (the develop branch) requires: "php": "^8.3" in its
+# composer.json and CACTI_PHP_VERSION_MINIMUM 8.3.0.
+CACTI_1_3_MIN_PHP = (8, 3)
 
 # Third-party, test and generated trees: not the plugin's own schema or setup.
 EXCLUDED_DIRS = re.compile(r"(^|/)(tests?|vendor|node_modules|\.github|docs|locales)/")
@@ -283,6 +288,9 @@ FLOOR_PATTERNS = (
     re.compile(r"\bPHP\s*>=\s*(\d+\.\d+)", re.I),
     re.compile(r"\b(?:minimum(?:\s+of)?|at\s+least)\s+PHP\s*(\d+\.\d+)", re.I),
 )
+# A CHANGELOG entry such as "Fix warnings on PHP 8.4+" names the PHP it
+# fixes; there only require, minimum, at least and >= wording is a floor.
+EXPLICIT_FLOOR_PATTERNS = tuple(FLOOR_PATTERNS[i] for i in (2, 4, 5, 6, 7))
 # A clause about the test suite or CI states what is tested, not a floor.
 FLOOR_CONTEXT_SKIP = re.compile(
     r"\b(?:tests?|tested|testing|CI|suite|coverage|xdebug|workflows?|matrix|lints?|experimental"
@@ -319,8 +327,10 @@ def segments(text, markdown):
         yield numbers, current
 
 
-def floor_statements(text, markdown=True):
-    """Return [(line, version tuple, excerpt)] for each PHP floor stated."""
+def floor_statements(text, markdown=True, explicit=False):
+    """Return [(line, version tuple, excerpt)] for each PHP floor stated;
+    explicit reads only require, minimum, at least and >= wording."""
+    patterns = EXPLICIT_FLOOR_PATTERNS if explicit else FLOOR_PATTERNS
     found = []
     for numbers, parts in segments(text, markdown):
         joined = " ".join(parts)
@@ -333,7 +343,7 @@ def floor_statements(text, markdown=True):
             clause = joined[start:end]
             if FLOOR_CONTEXT_SKIP.search(clause):
                 continue
-            for pattern in FLOOR_PATTERNS:
+            for pattern in patterns:
                 m = pattern.search(clause)
                 if not m:
                     continue
@@ -365,30 +375,49 @@ def composer_floor(text):
 
 _VID = r"(\d)(\d\d)(\d\d)\b"
 _VC = r"version_compare\(\s*(?:PHP_VERSION|phpversion\(\))\s*,\s*['\"](\d+)\.(\d+)[^'\"]*['\"]"
-# A refusal: "PHP_VERSION_ID < 80200" or "80200 > PHP_VERSION_ID" in any
-# context, and "PHP_VERSION_ID >= 80200" only when returned, as a
-# check_config or support helper does. A feature switch such as
-# "if (PHP_VERSION_ID >= 80100) { ... }" is not a floor.
+_GE = r"\s*,\s*['\"](?:>=|ge)['\"]\s*\)"
+# Two shapes refuse an older PHP. A "below" test (PHP_VERSION_ID < 80200,
+# a negated >= check, PHP_MAJOR_VERSION < 8) counts only when its block
+# refuses: returns false, dies, exits, throws or logs or raises a message.
+# A ">=" test counts only when it is returned, as a check_config or support
+# helper does. A feature switch such as "if (PHP_VERSION_ID < 80300) {
+# polyfill }" or "if (PHP_VERSION_ID >= 80100) { ... }" is not a floor.
+BELOW, RETURNED = "below", "returned"
 GUARD_PATTERNS = (
-    (re.compile(r"PHP_VERSION_ID\s*\)?\s*<\s*" + _VID), False),
-    (re.compile(r"\b" + _VID[:-2] + r"\s*>\s*\(?\s*PHP_VERSION_ID"), False),
-    (re.compile(r"PHP_VERSION_ID\s*\)?\s*>=\s*" + _VID), True),
-    (re.compile(_VC + r"\s*,\s*['\"](?:<|lt)['\"]"), False),
-    (re.compile(_VC + r"\s*\)\s*<\s*0"), False),
-    (re.compile(_VC + r"\s*,\s*['\"](?:>=|ge)['\"]"), True),
-    (re.compile(_VC + r"\s*\)\s*>=\s*0"), True),
+    (re.compile(r"PHP_VERSION_ID\s*\)?\s*<\s*" + _VID), BELOW),
+    (re.compile(r"\b" + _VID[:-2] + r"\s*>\s*\(?\s*PHP_VERSION_ID"), BELOW),
+    (re.compile(r"!\s*\(\s*(?:\([^()]*\?\?\s*)?PHP_VERSION_ID\s*\)?\s*>=\s*" + _VID), BELOW),
+    (re.compile(r"\bPHP_MAJOR_VERSION\s*<\s*(\d+)\b"), BELOW),
+    (re.compile(_VC + r"\s*,\s*['\"](?:<|lt)['\"]"), BELOW),
+    (re.compile(_VC + r"\s*\)\s*<\s*0"), BELOW),
+    (re.compile(r"!\s*" + _VC + _GE), BELOW),
+    (re.compile(_VC + _GE + r"\s*===?\s*false\b"), BELOW),
+    (re.compile(r"PHP_VERSION_ID\s*\)?\s*>=\s*" + _VID), RETURNED),
+    (re.compile(_VC + r"\s*,\s*['\"](?:>=|ge)['\"]"), RETURNED),
+    (re.compile(_VC + r"\s*\)\s*>=\s*0"), RETURNED),
 )
+REFUSAL = re.compile(r"\breturn\s+false\b|\bdie\b|\bexit\b|\bthrow\b|\braise_message\s*\(|\bcacti_log\s*\(", re.I)
+
+
+def refuses(text, offset):
+    """True when the block after a "below" test refuses: the text up to the
+    end of that block (the first closing brace, or 400 characters)."""
+    window = text[offset : offset + 400]
+    brace = window.find("}")
+    return bool(REFUSAL.search(window if brace < 0 else window[:brace]))
 
 
 def guard_floor(setup_text):
     """The PHP version setup.php refuses below, as (version, line)."""
     best = None
-    for pattern, needs_return in GUARD_PATTERNS:
+    for pattern, kind in GUARD_PATTERNS:
         for m in pattern.finditer(setup_text):
             line_start = setup_text.rfind("\n", 0, m.start()) + 1
-            if needs_return and not re.match(r"\s*return\b", setup_text[line_start : m.start()]):
+            if kind == RETURNED and not re.match(r"\s*return\b", setup_text[line_start : m.start()]):
                 continue
-            version = (int(m.group(1)), int(m.group(2)))
+            if kind == BELOW and not refuses(setup_text, m.end()):
+                continue
+            version = (int(m.group(1)), int(m.group(2)) if m.lastindex and m.lastindex >= 2 else 0)
             if best is None or vcmp(version, best[0]) > 0:
                 best = (version, line_at(setup_text, m.start()))
     return best
@@ -422,7 +451,7 @@ def stated_floors(tree, root, info_comments, version=None):
     if history and version and not history.endswith("README.md"):
         section = changelog_section(tree.read(history), version)
         for line, text in section[1] if section else []:
-            for _, floor, _ in floor_statements(text, markdown=False)[:1]:
+            for _, floor, _ in floor_statements(text, markdown=False, explicit=True)[:1]:
                 floors.append(("CHANGELOG", history, line, floor))
     return [(source, path, line, php_minor(floor)) for source, path, line, floor in floors if floor]
 
@@ -789,9 +818,23 @@ ADD_COLUMN_SQL = re.compile(
 BREAKING_SQL = re.compile(
     r"\b(?i:DROP\s+TABLE)\b(?!\s+IF\s+EXISTS\s+[`'\"]?\w*(?:te?mp)\w*)"
     r"|\bDROP\s+COLUMN\b|\bALTER\s+TABLE\s+[`'\"]?\w+[`'\"]?\s+DROP\s+(?!INDEX|KEY|PRIMARY|FOREIGN|CONSTRAINT)"
-    r"|\bRENAME\s+(?:TABLE|COLUMN|TO)\b|\bCHANGE\s+(?:COLUMN\s+)?[`]?\w+[`]?\s+[`]?\w+[`]?\s+[a-z]*(?:INT|CHAR|TEXT|BLOB|DATE|TIME|DOUBLE|FLOAT|DECIMAL|ENUM)"
+    r"|\bRENAME\s+(?:TABLE|COLUMN|TO)\b"
     r"|\bdb_remove_column\s*\(|\bapi_plugin_db_drop"
 )
+# "CHANGE old new TYPE" renames a column only when the two names differ;
+# "CHANGE c c INT" just modifies it.
+CHANGE_COLUMN = re.compile(
+    r"\bCHANGE\s+(?:COLUMN\s+)?`?(\w+)`?\s+`?(\w+)`?\s+"
+    r"(?i:[a-z]*(?:INT|CHAR|TEXT|BLOB|DATE|TIME|DOUBLE|FLOAT|DECIMAL|ENUM))"
+)
+
+
+def breaks_schema(text):
+    if BREAKING_SQL.search(text):
+        return True
+    return any(m.group(1).lower() != m.group(2).lower() for m in CHANGE_COLUMN.finditer(text))
+
+
 FUNCTION_DEF = re.compile(
     r"^\s*(?:(?:public|private|protected|static|final|abstract)\s+)*function\s+&?(\w+)\s*\(", re.M
 )
@@ -898,36 +941,42 @@ def enclosing_function(text, line):
     return name
 
 
-def release_tags(repo):
-    """{version: tag} for the tags that name a version."""
+def release_tags(repo, merged=None):
+    """{version: tag} for the tags that name a version; with merged, only
+    the tags reachable from that commit."""
     tags = {}
-    for tag in git(repo, "tag", "-l").decode().split():
+    args = ["tag", "-l"] + ([f"--merged={merged}"] if merged else [])
+    for tag in git(repo, *args).decode().split():
         version = tag_version(tag)
         if version and (version not in tags or tag.startswith("v")):
             tags[version] = tag
     return tags
 
 
-def overrides(repo, old, new, section_lines, labels):
+def overrides(repo, old, new, section_lines, labels, label_only=False):
+    """The overrides that apply, and those ignored because only a label is
+    accepted: a label needs triage access, while a pull request author can
+    write a commit trailer or a CHANGELOG line."""
     found = []
     for label in labels:
         if label.lower().startswith("semver-override"):
             found.append(f"pull request label {label!r}")
+    authored = []
     log = git(
         repo, "log", "--format=%h%x1f%(trailers:key=Semver-Override,valueonly,separator=%x1e)%x1d", f"{old}..{new}"
     ).decode(errors="replace")
     for record in log.split("\x1d"):
         sha, _, values = record.strip().partition("\x1f")
         for value in filter(None, (v.strip() for v in values.split("\x1e"))):
-            found.append(f"commit {sha} trailer Semver-Override: {value}")
+            authored.append(f"commit {sha} trailer Semver-Override: {value}")
     for line, text in section_lines:
         m = re.search(r"semver-override:\s*(.+)", text, re.I)
         if m:
-            found.append(f"CHANGELOG line {line}: {m.group(1).strip()}")
-    return found
+            authored.append(f"CHANGELOG line {line}: {m.group(1).strip()}")
+    return (found, authored) if label_only else (found + authored, [])
 
 
-def semver(repo, info_path, head="HEAD", tag=None, base=None, labels=()):
+def semver(repo, info_path, head="HEAD", tag=None, base=None, labels=(), label_only=False):
     """Return (findings, summary dict)."""
     head_tree = GitTree(repo, head)
     facts = plugin_facts(head_tree, info_path)
@@ -940,19 +989,23 @@ def semver(repo, info_path, head="HEAD", tag=None, base=None, labels=()):
         if base_facts and base_facts["version"] == new:
             return [], {"skipped": f"INFO version {vstr(new)} is unchanged"}
 
-    tags = release_tags(repo)
+    # A maintenance release (1.0.1 after 2.0) compares with the tags its
+    # branch descends from; a version tagged anywhere is already released.
+    all_tags = release_tags(repo)
+    tags = release_tags(repo, head)
     if tag:
         tags.pop(tag_version(tag), None)
+        all_tags.pop(tag_version(tag), None)
     found = []
     released = sorted(tags, key=vkey)
-    if released and vcmp(new, released[-1]) <= 0:
-        same = vcmp(new, released[-1]) == 0 or new in tags
+    if new in all_tags or (released and vcmp(new, released[-1]) <= 0):
+        same = new in all_tags
         found.append(
             finding(
                 "version",
                 ERROR,
-                f"Version {vstr(new)} is {'already released' if same else 'lower than the released'} "
-                f"{tags[released[-1]] if not same else tags.get(new, released[-1])}",
+                f"Version {vstr(new)} is "
+                + (f"already released as {all_tags[new]}" if same else f"lower than the released {tags[released[-1]]}"),
                 info_path,
                 facts["keys"]["version"][1],
             )
@@ -1024,7 +1077,9 @@ def semver(repo, info_path, head="HEAD", tag=None, base=None, labels=()):
     if required <= actual:
         found += [finding("semver", NOTICE, d[1], d[2], d[3]) for d in detections if d[0] == PATCH]
         return found, summary
-    applied = overrides(repo, prev_tag, head, section_lines, labels)
+    applied, ignored = overrides(repo, prev_tag, head, section_lines, labels, label_only)
+    if ignored:
+        summary["override_ignored"] = ignored
     severity = NOTICE if applied else ERROR
     if applied:
         summary["override"] = applied
@@ -1153,7 +1208,7 @@ def structural_changes(repo, old, new, root, old_tree, new_tree, old_src, new_sr
     base_corpus = {line.strip() for text in old_src.values() for line in lines_of(text)}
     for path, line, text in added_lines(repo, old, new, sorted(new_src)):
         stripped = text.strip()
-        if not BREAKING_SQL.search(text) or stripped.startswith(("//", "*", "#", "/*")) or stripped in base_corpus:
+        if not breaks_schema(text) or stripped.startswith(("//", "*", "#", "/*")) or stripped in base_corpus:
             continue
         func = enclosing_function(new_src[path], line) or ""
         if "uninstall" in func.lower():
@@ -1193,7 +1248,16 @@ def matrix(tree, info_path, releases, fallback_php):
         entries.append({"label": "oldest compat", "cacti_ref": "", "php": php, "error": "INFO has no readable compat"})
     elif vcmp(compat, latest) > 0 and vkey(compat) in {vkey(u) for u in upcoming_releases(latest)}:
         branch = upcoming_branch(compat, latest)
-        entries.append({"label": f"upcoming compat {vstr(compat)} ({branch})", "cacti_ref": branch, "php": php})
+        # Cacti 1.3 (develop) needs a newer PHP than the plugin may state:
+        # composer.json requires ^8.3 there, so the branch runs on at least that.
+        branch_php = max(floor, CACTI_1_3_MIN_PHP, key=vkey) if vkey(compat) >= vkey((1, 3, 0)) else floor
+        entries.append(
+            {
+                "label": f"upcoming compat {vstr(compat)} ({branch})",
+                "cacti_ref": branch,
+                "php": f"{branch_php[0]}.{branch_php[1]}",
+            }
+        )
     elif vcmp(compat, latest) > 0:
         entries.append(
             {
@@ -1261,6 +1325,8 @@ def render(report):
         out.append(f"Semver gate skipped: {clean(semver_summary['skipped'])}.")
     for item in semver_summary.get("override", []):
         out.append(f"- Override: {clean(item)}")
+    for item in semver_summary.get("override_ignored", []):
+        out.append(f"- Not applied in blocking mode (use the label): {clean(item)}")
     if findings:
         out += ["", "| Severity | Check | Where | Finding |", "| --- | --- | --- | --- |"]
         for f in sorted(findings, key=lambda f: ({ERROR: 0, WARNING: 1, NOTICE: 2}[f["severity"]], f["check"])):
@@ -1401,6 +1467,11 @@ def main(argv=None):
         p.add_argument("--out", help="write the findings to this JSON file")
         if name == "semver":
             p.add_argument("--labels", default="[]", help="JSON list of pull request label names")
+            p.add_argument(
+                "--label-overrides-only",
+                action="store_true",
+                help="accept only a semver-override label, not a commit trailer or CHANGELOG line",
+            )
         if name == "matrix":
             p.add_argument("--fallback-php", default="8.2")
     p = sub.add_parser("publish")
@@ -1450,7 +1521,13 @@ def main(argv=None):
     else:
         labels = json.loads(args.labels) if args.labels else []
         findings, summary = semver(
-            args.plugin, args.info, args.ref, args.tag, args.base, [str(label) for label in labels if label]
+            args.plugin,
+            args.info,
+            args.ref,
+            args.tag,
+            args.base,
+            [str(label) for label in labels if label],
+            args.label_overrides_only,
         )
         result = {"findings": findings, "semver": summary}
     text = json.dumps(result, indent=2)

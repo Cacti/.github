@@ -20,7 +20,7 @@ fail() {
 [[ "$(yq '.on | keys | join(",")' "$workflow")" = workflow_call ]] || fail 'triggers other than workflow_call'
 [[ "$(yq '.permissions | length' "$workflow")" = 0 ]] || fail 'workflow permissions are not {}'
 [[ "$(yq '.jobs.checks.permissions | to_entries | map(.key + "=" + .value) | join(",")' "$workflow")" = contents=read ]] || fail 'the checks job is not read-only'
-[[ "$(yq '.jobs.report.permissions | to_entries | map(.key + "=" + .value) | sort | join(",")' "$workflow")" = issues=write,pull-requests=write ]] || fail 'report job permissions are not issues and pull-requests write'
+[[ "$(yq '.jobs.report.permissions | to_entries | map(.key + "=" + .value) | sort | join(",")' "$workflow")" = contents=read,issues=write,pull-requests=write ]] || fail 'report job permissions are not contents read and issues and pull-requests write'
 [[ "$(yq '[.jobs.report.steps[] | select(.with.path == "plugin")] | length' "$workflow")" = 0 ]] || fail 'the write job checks out the plugin'
 [[ "$(yq '.jobs.report.steps[] | select(has("uses")) | .with.sparse-checkout' "$workflow")" = scripts ]] || fail 'the write job checks out more than the scripts'
 for job in checks report; do

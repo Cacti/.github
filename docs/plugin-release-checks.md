@@ -29,18 +29,22 @@ With `mode: blocking`, an error fails the check.
 - Every PHP floor the plugin states is collected: an `INFO` comment, `composer.json`
   `require.php`, the README ("PHP 8.2 or later", "requires ... PHP 8.2",
   "PHP 8.2+", a `| PHP | 8.2 |` table row) and the first statement in the
-  CHANGELOG section of the current version ("Require PHP 8.2 or later"); older
+  CHANGELOG section of the current version. In the CHANGELOG only require,
+  minimum, at least and `>=` wording counts ("Require PHP 8.2 or later"), since
+  an entry such as "Fix warnings on PHP 8.4+" names the PHP it fixes; older
   sections record earlier floors. Clauses about the test suite or CI, fixes,
   deprecations and recommendations, and statements about Cacti's own PHP
   requirement, are ignored. Then:
   - stated floors that disagree with each other, or with an `INFO` `php` key, are errors;
   - a floor that `setup.php` does not enforce is an error. The guard is
-    a refusal in `setup.php`: `PHP_VERSION_ID < 80200` or
-    `version_compare(PHP_VERSION, '8.2', '<')` anywhere, or
+    a refusal in `setup.php`: a "below" test (`PHP_VERSION_ID < 80200`,
+    `version_compare(PHP_VERSION, '8.2', '<')`, a negated `>=` test or
+    `PHP_MAJOR_VERSION < 8`) whose block returns false, dies, exits, throws,
+    or calls `raise_message()` or `cacti_log()`; or
     `return PHP_VERSION_ID >= 80200;` (or the `version_compare()` form) in a
     support helper, as thold and audit use in their install and check_config
-    functions. A feature switch such as `if (PHP_VERSION_ID >= 80100)` is not
-    a guard;
+    functions. A feature switch such as `if (PHP_VERSION_ID >= 80100)`, or a
+    polyfill under `if (PHP_VERSION_ID < 80300)`, is not a guard;
   - a guard that enforces a different version is an error;
   - a floor without an `INFO` `php` key is a notice. Cacti does not read the
     key, but it records the floor where tools can find it (thold declares
@@ -64,12 +68,15 @@ release or tag event.
   row of the versions table must match `INFO`'s version and compat, and a
   phrase such as "the 3.0 development branch" must match the version.
 - On a release or tag, the tag must name the `INFO` version (`v5.0.1` or `5.0.1`).
-- The version must be above every existing release tag. Skipping a version
-  (1.1.4 to 4.0) is a warning.
+- The version must not already be tagged, and must be above every release
+  tag reachable from the new commit, so a maintenance release such as 1.0.1
+  after 2.0 compares with its own branch. Skipping a version (1.1.4 to 4.0) is
+  a warning.
 
 ### Semver gate (version changes and releases)
 
-The new version is compared with the newest release tag below it. Each
+The new version is compared with the newest release tag below it that the
+new commit descends from. Each
 finding names the file and line that caused it; a removal names where the
 removed item was defined at the previous tag, and that location is left out
 of the file annotations because the file may no longer exist.
@@ -86,9 +93,9 @@ A major bump is needed when:
 - a file registered as a hook file, or a command line entry point (a file that
   includes `cli_check.php`), is deleted;
 - upgrade code adds `DROP TABLE`, `DROP COLUMN`, `ALTER TABLE ... DROP`,
-  `RENAME TABLE|COLUMN|TO` or `CHANGE COLUMN`. Uninstall functions, drops of
-  a table the schema still creates, and lines moved unchanged from elsewhere
-  are not counted;
+  `RENAME TABLE|COLUMN|TO` or a `CHANGE` that gives a column a new name.
+  Uninstall functions, drops of a table the schema still creates, and lines
+  moved unchanged from elsewhere are not counted;
 - a realm is removed (no file in common with any realm after the change; Cacti
   matches realms by file). A realm whose display name changes is reported as a
   notice, since its permissions carry over;
@@ -111,7 +118,10 @@ the report.
   `Semver-Override: <reason>`;
 - a line in the version's CHANGELOG section: `semver-override: <reason>`.
 
-With an override, the gate's findings become notices.
+With an override, the gate's findings become notices. In `blocking` mode a
+pull request accepts only the label, which needs triage access: a pull request
+author can write a commit trailer or a CHANGELOG line, so those are listed as
+not applied. Release and tag events accept all three.
 
 ### Published releases
 
@@ -125,7 +135,8 @@ check also fails.
 The workflow declares `permissions: {}`. Its `checks` job has `contents: read`,
 checks out the plugin with full history and the scripts from `Cacti/.github`
 at `workflow_ref`, and builds the report. The `report` job has
-`pull-requests: write` and `issues: write`, checks out only the scripts, and
+`contents: read`, `pull-requests: write` and `issues: write`, checks out only
+the scripts, and
 posts the report it receives from `checks`. It never reads the plugin
 repository. Callers use `pull_request`, not `pull_request_target`. For a
 pull request from a fork the token is read-only, so the comment is skipped and
@@ -143,7 +154,9 @@ the summary and annotations carry the result.
 
 Add this workflow to the plugin repository, replacing `<commit-sha>` with the
 full SHA of the `Cacti/.github` commit to use. Dependabot's `github-actions`
-ecosystem keeps the pin current; update `workflow_ref` with it.
+ecosystem updates the `uses:` SHA but not the `workflow_ref` input: change
+`workflow_ref` to the same SHA in that pull request, or the workflow keeps
+running the scripts of the old commit.
 
 ```yaml
 name: Release Checks
@@ -153,10 +166,9 @@ on:
     branches: [develop, main]
     # labeled and unlabeled re-run the gate when a semver-override label changes.
     types: [opened, synchronize, reopened, labeled, unlabeled]
+  # A published release creates its tag, so use release or a tag push, not both.
   release:
     types: [published]
-  push:
-    tags: ['v*']
 
 permissions: {}
 

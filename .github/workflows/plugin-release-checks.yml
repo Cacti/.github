@@ -132,9 +132,14 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           TAG: ${{ steps.inputs.outputs.tag }}
           LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+          MODE: ${{ inputs.mode }}
         run: |
           set -euo pipefail
           args=(--plugin plugin --info "$PLUGIN_INFO" --out release-checks/semver.json --labels "${LABELS:-[]}")
+          # In blocking mode a pull request author must not be able to clear
+          # the gate with a commit trailer or CHANGELOG line; only a label,
+          # which needs triage access, overrides it.
+          [[ -z "$BASE_SHA" || "$MODE" != blocking ]] || args+=(--label-overrides-only)
           [[ -z "$BASE_SHA" ]] || args+=(--base "$BASE_SHA")
           [[ -z "$TAG" ]] || args+=(--tag "$TAG")
           python3 -P -m scripts.plugin_release semver "${args[@]}"
@@ -156,6 +161,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
+      contents: read         # check out the shared scripts
       pull-requests: write   # one advisory comment, updated in place
       issues: write          # one issue for a published release with findings
     concurrency:

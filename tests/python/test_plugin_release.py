@@ -148,8 +148,44 @@ class FloorTextTest(unittest.TestCase):
 
     def test_guard_patterns(self):
         self.assertEqual(pr.guard_floor("return ($version_id ?? PHP_VERSION_ID) >= 80100;"), ((8, 1), 1))
-        self.assertEqual(pr.guard_floor("if (version_compare(PHP_VERSION, '8.2', '<')) {"), ((8, 2), 1))
+        self.assertEqual(
+            pr.guard_floor("if (version_compare(PHP_VERSION, '8.2', '<')) {\n\treturn false;\n}"), ((8, 2), 1)
+        )
         self.assertIsNone(pr.guard_floor("if (version_compare($config['cacti_version'], '1.2') < 0) {"))
+
+    def test_negated_and_major_guards_refuse(self):
+        for text, version in (
+            ("if (!version_compare(PHP_VERSION, '8.1', '>=')) {\n\treturn false;\n}", (8, 1)),
+            ("if (version_compare(PHP_VERSION, '8.1', '>=') === false) {\n\tdie('PHP 8.1');\n}", (8, 1)),
+            ("if (!(PHP_VERSION_ID >= 80100)) {\n\treturn false;\n}", (8, 1)),
+            ("if (PHP_MAJOR_VERSION < 8) {\n\texit(1);\n}", (8, 0)),
+        ):
+            with self.subTest(text=text):
+                guard = pr.guard_floor(text)
+                self.assertEqual(guard[0] if guard else None, version)
+
+    def test_feature_switch_below_is_not_a_guard(self):
+        text = (
+            "if (PHP_VERSION_ID < 80300) {\n\tfunction json_validate($s) { return true; }\n}\n"
+            "function plugin_x_check_config() {\n\treturn PHP_VERSION_ID >= 80200;\n}\n"
+        )
+        self.assertEqual(pr.guard_floor(text), ((8, 2), 5))
+
+    def test_changelog_fix_entries_are_not_floors(self):
+        for text in (
+            "* issue#12: Avoid undefined index warnings on PHP 8.4+\n",
+            "* Remove dynamic property errors under PHP 8.2+\n",
+            "* Correct return type warnings on PHP 8.0 or later\n",
+        ):
+            self.assertEqual(pr.floor_statements(text, markdown=False, explicit=True), [], text)
+        self.assertEqual(
+            [f[1] for f in pr.floor_statements("* dev: Require PHP 8.0 or later\n", markdown=False, explicit=True)],
+            [(8, 0)],
+        )
+
+    def test_same_name_change_is_not_a_rename(self):
+        self.assertFalse(pr.breaks_schema("db_execute('ALTER TABLE t CHANGE c c INT(11) NOT NULL');"))
+        self.assertTrue(pr.breaks_schema("db_execute('ALTER TABLE t CHANGE old_name new_name int(11)');"))
 
 
 class CompatLintTest(RepoCase):
@@ -352,6 +388,39 @@ class SemverTest(RepoCase):
         self.assertEqual(errors(found), [])
         self.assertEqual(summary["override"], ["pull request label 'semver-override'"])
 
+    def test_blocking_pull_requests_accept_only_the_label(self):
+        self.commit("breaking/base", tag="v2.1")
+        self.commit("breaking/bad", trailer="Semver-Override: author says so")
+        found, summary = pr.semver(str(self.tmp), "INFO", label_only=True)
+        self.assertTrue(errors(found))
+        self.assertIn("Semver-Override: author says so", summary["override_ignored"][0])
+        found, _ = pr.semver(str(self.tmp), "INFO", labels=["semver-override"], label_only=True)
+        self.assertEqual(errors(found), [])
+
+    def test_maintenance_release_compares_with_its_branch(self):
+        self.commit("breaking/base", tag="v2.1")
+        self.commit("breaking/good", tag="v3.0")
+        run_git(self.tmp, "checkout", "-q", "-b", "2.x", "v2.1")
+        info = self.tmp / "INFO"
+        info.write_text(info.read_text().replace("version = 2.1", "version = 2.1.1"))
+        changelog = self.tmp / "CHANGELOG.md"
+        changelog.write_text(
+            changelog.read_text().replace("--- 2.1 ---", "--- 2.1.1 ---\n\n* issue: fix\n\n--- 2.1 ---")
+        )
+        run_git(self.tmp, "commit", "-qam", "2.1.1")
+        found, summary = pr.semver(str(self.tmp), "INFO")
+        self.assertEqual(errors(found), [], messages(found))
+        self.assertEqual(summary["previous"], "v2.1")
+
+    def test_version_tagged_on_another_branch_is_already_released(self):
+        self.commit("breaking/base", tag="v2.1")
+        self.commit("breaking/good", tag="v3.0")
+        run_git(self.tmp, "checkout", "-q", "-b", "other", "v2.1")
+        info = self.tmp / "INFO"
+        info.write_text(info.read_text().replace("version = 2.1", "version = 3.0"))
+        run_git(self.tmp, "commit", "-qam", "3.0 again")
+        self.assertIn("already released as v3.0", messages(errors(pr.semver(str(self.tmp), "INFO")[0])))
+
     def test_release_prepared_as_a_major_and_renumbered(self):
         self.commit("renumbered/base", tag="v2.1")
         self.commit("renumbered/prepared", message="release: prepare Weathermap 3.0 (#405)")
@@ -401,6 +470,14 @@ class MatrixTest(RepoCase):
             [(e["cacti_ref"], e["php"], e["error"]) for e in entries],
             [("release/1.2.29", "8.1", ""), ("release/1.2.31", "8.1", "")],
         )
+
+    def test_develop_runs_on_its_own_php_minimum(self):
+        self.commit("compat/upcoming")
+        info = self.tmp / "INFO"
+        info.write_text(info.read_text().replace("compat = 1.2.32", "compat = 1.3.0"))
+        run_git(self.tmp, "commit", "-qam", "1.3")
+        entries = pr.matrix(pr.GitTree(str(self.tmp), "HEAD"), "INFO", RELEASES, "8.2")[0]
+        self.assertEqual([(e["cacti_ref"], e["php"]) for e in entries], [("develop", "8.3")])
 
     def test_upcoming_compat_installs_from_its_branch(self):
         # Released Cacti refuses a compat that names the next release, so the
