@@ -417,19 +417,29 @@ def function_before(text, offset):
     return names[-1] if names else None
 
 
+def function_body(text, offset):
+    """The text from the function declared before offset to the next declaration."""
+    starts = [m.start() for m in FUNCTION_NAME.finditer(text)]
+    start = max((i for i in starts if i <= offset), default=0)
+    end = min((i for i in starts if i > offset), default=len(text))
+    return text[start:end]
+
+
 def helper_refuses(text, name):
-    """True when setup.php calls the helper `name` where an older PHP is
-    refused: "if (!name(...)) { ...return false... }", or "return name(...)"
-    or "return !name(...)" inside an install, enable, upgrade or
-    check_config hook. A helper that is declared but never called, or only
-    used as a feature switch ("if (name()) { ... }"), is not a guard."""
-    for m in re.finditer(r"(?<![\w$>:])(!\s*)?" + re.escape(name) + r"\s*\(", text):
-        if re.search(r"\bfunction\s+$", text[max(0, m.start() - 20) : m.start()]):
+    """True when an install, enable, upgrade or check_config hook calls the
+    helper `name` and refuses in the same function ("if (!name()) { ...return
+    false; }", "name() === false", a stored result), or returns it. A helper
+    that nothing calls, that only a non-hook function calls, or that only
+    gates a require_once ("if (name()) { ... }") is not a guard."""
+    for m in re.finditer(r"(?<![\w$>:])" + re.escape(name) + r"\s*\(", text):
+        before = text[: m.start()]
+        if re.search(r"\bfunction\s+$", before[-20:]):
             continue
-        before = text[text.rfind("\n", 0, m.start()) + 1 : m.start()]
-        if m.group(1) and refuses(text, m.end()):
-            return True
-        if re.search(r"\breturn\s+$", before) and INSTALL_HOOK.fullmatch(function_before(text, m.start()) or ""):
+        hook = function_before(text, m.start())
+        if not INSTALL_HOOK.fullmatch(hook or ""):
+            continue
+        line = before[before.rfind("\n") + 1 :]
+        if re.search(r"\breturn\s+!?\s*$", line) or REFUSAL.search(function_body(text, m.start())):
             return True
     return False
 

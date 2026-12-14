@@ -271,9 +271,30 @@ class FloorTextTest(unittest.TestCase):
     def test_helper_called_where_nothing_is_refused_is_not_a_guard(self):
         text = (
             "function x_php_supported() {\n\treturn PHP_VERSION_ID >= 80200;\n}\n"
-            "function x_show() {\n\tif (!x_php_supported()) {\n\t\t$note = 'old PHP';\n\t}\n}\n"
+            "function plugin_x_install() {\n\tif (!x_php_supported()) {\n\t\t$note = 'old PHP';\n\t}\n}\n"
         )
         self.assertIsNone(pr.guard_floor(text))
+
+    def test_helper_refused_outside_a_hook_is_not_a_guard(self):
+        helper = "function x_php_supported() {\n\treturn PHP_VERSION_ID >= 80200;\n}\n"
+        for body in (
+            "function x_can_use_fast_path() {\n\tif (!x_php_supported()) {\n\t\treturn false;\n\t}\n\treturn true;\n}\n",
+            "function x_poller_bottom() {\n\tif (!x_php_supported()) {\n\t\tcacti_log('slow path');\n\t}\n}\n",
+        ):
+            with self.subTest(body=body):
+                self.assertIsNone(pr.guard_floor(helper + body))
+
+    def test_helper_refusal_spellings_in_a_hook(self):
+        helper = "function x_php_supported() {\n\treturn PHP_VERSION_ID >= 80200;\n}\n"
+        for check in (
+            "if (x_php_supported() === false) {\n\t\treturn false;\n\t}",
+            "if (!(x_php_supported())) {\n\t\treturn false;\n\t}",
+            "$ok = x_php_supported();\n\tif (!$ok) {\n\t\treturn false;\n\t}",
+            "if (x_php_supported()) {\n\t\treturn true;\n\t}\n\treturn false;",
+        ):
+            with self.subTest(check=check):
+                guard = pr.guard_floor(helper + "function plugin_x_install() {\n\t" + check + "\n}\n")
+                self.assertEqual(guard and guard[0], (8, 2))
 
     def test_negated_and_major_guards_refuse(self):
         for text, version in (
