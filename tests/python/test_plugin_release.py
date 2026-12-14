@@ -121,7 +121,8 @@ class VersionTest(unittest.TestCase):
 
 
 # Guards as the 2026-12-13 plugin releases ship them (setup.php at flowview
-# v5.1.2, maint v2.0.1, npc v4.0.1 and reportit v4.0.1, trimmed to the lines
+# v5.1.2, maint v2.0.1, npc v4.0.1, reportit v4.0.1, wmi v2.0.1, thold v2.0
+# and audit v2.0, trimmed to the lines
 # that matter). Each tests the PHP version in a helper that install, upgrade
 # or check_config call, rather than inline.
 REAL_GUARDS = {
@@ -204,6 +205,106 @@ function plugin_reportit_install(?int $php_version_id = null): ?bool {
 
 		return false;
 	}
+}
+""",
+    ),
+    "wmi v2.0.1": (
+        (8, 2),
+        """function plugin_wmi_install(?int $php_version_id = null) {
+	if (!plugin_wmi_check_config($php_version_id)) {
+		return false;
+	}
+
+	require_once(__DIR__ . '/includes/database.php');
+}
+
+function wmi_php_supported(?int $version_id = null): bool {
+	return ($version_id ?? PHP_VERSION_ID) >= 80200;
+}
+
+function plugin_wmi_check_config(?int $php_version_id = null): bool {
+	if (!wmi_php_supported($php_version_id)) {
+		cacti_log(wmi_php_unsupported_message($php_version_id), false, 'WMI');
+
+		return false;
+	}
+
+	return true;
+}
+""",
+    ),
+    "thold v2.0": (
+        (8, 1),
+        """function thold_php_supported(?int $version_id = null): bool {
+	return ($version_id ?? PHP_VERSION_ID) >= 80100;
+}
+
+function plugin_thold_install(bool $upgrade = false, ?int $php_version_id = null): ?bool {
+	global $config;
+
+	if (version_compare($config['cacti_version'], '1.2') < 0) {
+		return false;
+	}
+
+	if (!thold_php_supported($php_version_id)) {
+		cacti_log(thold_php_unsupported_message($php_version_id), false, 'THOLD');
+
+		return false;
+	}
+}
+
+function plugin_thold_check_config(?int $php_version_id = null): bool {
+	if (!thold_php_supported($php_version_id)) {
+		cacti_log(thold_php_unsupported_message($php_version_id), false, 'THOLD');
+
+		return false;
+	}
+
+	plugin_thold_upgrade();
+
+	return true;
+}
+
+function thold_check_dependencies(?int $php_version_id = null): bool {
+	return thold_php_supported($php_version_id);
+}
+""",
+    ),
+    "audit v2.0": (
+        (8, 2),
+        """if (audit_php_supported()) {
+	require_once(__DIR__ . '/includes/database.php');
+} else {
+	audit_rehome_function_hooks();
+}
+
+function audit_php_supported(): bool {
+	return ($GLOBALS['audit_test_php_version_id'] ?? PHP_VERSION_ID) >= 80200;
+}
+
+function plugin_audit_install(): bool {
+	if (!audit_php_supported()) {
+		audit_php_unsupported_notice();
+
+		// Cacti keeps the plugin record after a refused install.
+		set_config_option('audit_install_incomplete', 'on');
+
+		return false;
+	}
+}
+
+function audit_is_console_page(string $url): bool {
+	return audit_php_supported() && str_contains($url, 'audit.php');
+}
+
+function plugin_audit_check_config(): bool {
+	if (!audit_php_supported()) {
+		audit_php_unsupported_notice();
+
+		return false;
+	}
+
+	return true;
 }
 """,
     ),
@@ -295,6 +396,137 @@ class FloorTextTest(unittest.TestCase):
             with self.subTest(check=check):
                 guard = pr.guard_floor(helper + "function plugin_x_install() {\n\t" + check + "\n}\n")
                 self.assertEqual(guard and guard[0], (8, 2))
+
+    def floor(self, text):
+        guard = pr.guard_floor(text)
+        return guard[0] if guard else None
+
+    SUPPORTED = "function x_php_supported() {\n\treturn PHP_VERSION_ID >= 80200;\n}\n"
+
+    def hook(self, body, name="plugin_x_install"):
+        return self.SUPPORTED + "function " + name + "() {\n" + body + "}\n"
+
+    def test_refusal_that_the_helper_result_does_not_control_is_not_a_guard(self):
+        cases = {
+            "unrelated return false beside a feature switch": (
+                "\tif (!function_exists('curl_init')) {\n\t\treturn false;\n\t}\n"
+                "\tif (x_php_supported()) {\n\t\trequire_once('a.php');\n\t}\n"
+            ),
+            "result ignored, a log elsewhere": "\tx_php_supported();\n\tcacti_log('installing');\n",
+            "name only in a comment": "\t// x_php_supported() ; return false\n",
+            "name only in a block comment": "\t/* if (!x_php_supported()) { return false; } */\n",
+            "name only in a string, die elsewhere": "\t$s = 'x_php_supported()';\n\tdie();\n",
+            "name only in a heredoc": "\t$s = <<<EOT\nif (!x_php_supported()) { return false; }\nEOT;\n\texit;\n",
+            "both branches pass": (
+                "\tif (!x_php_supported()) {\n\t\t$a = 1;\n\t} else {\n\t\t$b = 1;\n\t}\n"
+                "\tif (!db_table_exists('t')) {\n\t\treturn false;\n\t}\n"
+            ),
+            "refusal only on a nested path": (
+                "\tif (!x_php_supported()) {\n\t\tif ($force) {\n\t\t\treturn false;\n\t\t}\n\t}\n"
+            ),
+            "refusal inside a closure": (
+                "\tif (!x_php_supported()) {\n\t\t$f = function () {\n\t\t\treturn false;\n\t\t};\n\t}\n"
+            ),
+            "refusal only logged": "\tif (!x_php_supported()) {\n\t\tcacti_log('old PHP');\n\t\traise_message('x');\n\t}\n",
+            "stored result never tested": "\t$ok = x_php_supported();\n\tcacti_log('ok');\n\treturn false;\n",
+            "stored result overwritten": (
+                "\t$ok = x_php_supported();\n\t$ok = true;\n\tif (!$ok) {\n\t\treturn false;\n\t}\n"
+            ),
+            "refuses only when both fail": "\tif (!x_php_supported() && $strict) {\n\t\treturn false;\n\t}\n",
+            "refuses when the helper passes": "\tif (x_php_supported()) {\n\t\treturn false;\n\t}\n",
+        }
+        for label, body in cases.items():
+            with self.subTest(label):
+                self.assertIsNone(pr.guard_floor(self.hook(body)))
+
+    def test_refusal_in_code_after_the_hook_is_not_the_hooks(self):
+        text = self.hook("\t$ok = x_php_supported();\n") + "if (!$x) {\n\tdie('x');\n}\n"
+        self.assertIsNone(pr.guard_floor(text))
+
+    def test_helper_called_through_a_wrapper_is_not_a_guard(self):
+        text = (
+            self.SUPPORTED
+            + "function x_wrap() {\n\treturn !x_php_supported();\n}\n"
+            + "function plugin_x_install() {\n\tif (x_wrap()) {\n\t\treturn false;\n\t}\n}\n"
+        )
+        self.assertIsNone(pr.guard_floor(text))
+
+    def test_function_text_in_comments_strings_and_nested_functions_is_not_a_declaration(self):
+        guard = "\tif (!x_php_supported()) {\n\t\treturn false;\n\t}\n"
+        for label, body in {
+            "comment before the guard": "\t// see function foo() docs\n" + guard,
+            "comment after the call": "\t$ok = x_php_supported();\n\t// legacy: function old() removed\n\tif (!$ok) {\n\t\treturn false;\n\t}\n",
+            "string before the guard": "\t$s = 'function a(';\n" + guard,
+            "double quoted string": '\t$s = "function a(";\n' + guard,
+            "nested named function before": "\tfunction inner() {\n\t\treturn 1;\n\t}\n" + guard,
+            "nested named function after": guard + "\tfunction inner() {}\n",
+            "closure before": "\t$f = function () {\n\t\treturn false;\n\t};\n" + guard,
+            "attribute is not a comment": "\t#[Attr]\n" + guard,
+            "hash comment": "\t# function foo() {\n" + guard,
+        }.items():
+            with self.subTest(label):
+                guard_found = pr.guard_floor(self.hook(body))
+                self.assertEqual(guard_found and guard_found[0], (8, 2))
+
+    def test_function_declared_in_a_comment_does_not_end_the_hook(self):
+        text = self.hook(
+            "\t$ok = x_php_supported();\n\t/* function other() { */\n\tif (!$ok) {\n\t\treturn false;\n\t}\n"
+        )
+        self.assertEqual(self.floor(text), (8, 2))
+
+    def test_check_config_returning_the_helper_is_a_guard_but_not_negated(self):
+        for body, expected in (
+            ("\treturn x_php_supported();\n", (8, 2)),
+            ("\treturn (bool) x_php_supported();\n", (8, 2)),
+            ("\treturn x_php_supported() && db_table_exists('t');\n", (8, 2)),
+            ("\treturn !x_php_supported();\n", None),
+            ("\treturn x_php_supported() || $force;\n", None),
+            ("\t$ok = x_php_supported();\n\treturn true;\n", None),
+        ):
+            with self.subTest(body=body):
+                guard = pr.guard_floor(self.hook(body, "plugin_x_check_config"))
+                self.assertEqual(guard and guard[0], expected)
+
+    def test_returning_the_helper_from_install_or_a_plain_function_is_not_a_guard(self):
+        for name in ("plugin_x_poller_bottom", "x_is_ready"):
+            with self.subTest(name):
+                self.assertIsNone(pr.guard_floor(self.hook("\treturn x_php_supported();\n", name)))
+
+    def test_bare_return_refuses_only_in_check_config_that_returns_true(self):
+        check = "\tif (!x_php_supported()) {\n\t\treturn;\n\t}\n"
+        self.assertEqual(self.floor(self.hook(check + "\treturn true;\n", "plugin_x_check_config")), (8, 2))
+        self.assertIsNone(pr.guard_floor(self.hook(check, "plugin_x_check_config")))
+        self.assertIsNone(pr.guard_floor(self.hook(check + "\treturn true;\n")))
+
+    def test_refusal_forms(self):
+        for refusal in ("die('PHP');", "exit(1);", "throw new RuntimeException('PHP');"):
+            with self.subTest(refusal):
+                body = "\tif (!x_php_supported()) {\n\t\t" + refusal + "\n\t}\n"
+                self.assertEqual(self.floor(self.hook(body)), (8, 2))
+        single = "\tif (!x_php_supported()) return false;\n"
+        self.assertEqual(self.floor(self.hook(single)), (8, 2))
+        spelled = "\tif (false === x_php_supported()) {\n\t\tcacti_log('x');\n\t\treturn false;\n\t}\n"
+        self.assertEqual(self.floor(self.hook(spelled)), (8, 2))
+        either = "\tif ($bad || !x_php_supported()) {\n\t\treturn false;\n\t}\n"
+        self.assertEqual(self.floor(self.hook(either)), (8, 2))
+
+    def test_direct_guard_must_refuse_in_the_block_it_controls(self):
+        for text in (
+            "if (PHP_VERSION_ID < 80200) {\n\t$note = 1;\n}\nif (!$x) {\n\treturn false;\n}\n",
+            "if (PHP_VERSION_ID < 80200 && $strict) {\n\treturn false;\n}\n",
+            "// if (PHP_VERSION_ID < 80200) { return false; }\n",
+            "$s = \"if (version_compare(PHP_VERSION, '8.2', '<')) { die(); }\";\n",
+            "function plugin_x_install() {\n\tif (PHP_VERSION_ID < 80200) {\n\t\t$n = 1;\n\t}\n\treturn false;\n}\n",
+            "function x_other() {\n\tif (PHP_VERSION_ID < 80200) {\n\t\treturn false;\n\t}\n}\n",
+        ):
+            with self.subTest(text=text):
+                self.assertIsNone(pr.guard_floor(text))
+        for text in (
+            "function plugin_x_install() {\n\tif (PHP_VERSION_ID < 80200) {\n\t\treturn false;\n\t}\n}\n",
+            "if (PHP_VERSION_ID < 80200) die('x');\n",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(self.floor(text), (8, 2))
 
     def test_negated_and_major_guards_refuse(self):
         for text, version in (

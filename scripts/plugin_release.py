@@ -396,72 +396,351 @@ GUARD_PATTERNS = (
     (re.compile(_VC + r"\s*,\s*['\"](?:>=|ge)['\"]"), RETURNED),
     (re.compile(_VC + r"\s*\)\s*>=\s*0"), RETURNED),
 )
-REFUSAL = re.compile(r"\breturn\s+false\b|\bdie\b|\bexit\b|\bthrow\b|\braise_message\s*\(|\bcacti_log\s*\(", re.I)
-
-
-def refuses(text, offset):
-    """True when the block after a "below" test refuses: the text up to the
-    end of that block (the first closing brace, or 400 characters)."""
-    window = text[offset : offset + 400]
-    brace = window.find("}")
-    return bool(REFUSAL.search(window if brace < 0 else window[:brace]))
-
-
 INSTALL_HOOK = re.compile(r"plugin_\w+?_(?:install|enable|upgrade|check_config|check_upgrade)")
-FUNCTION_NAME = re.compile(r"\bfunction\s+(\w+)\s*\(")
+FUNCTION_DECL = re.compile(r"\bfunction\s+&?\s*([A-Za-z_]\w*)\s*\(")
+CLOSURE = re.compile(r"\bfunction\b\s*&?\s*(?:[A-Za-z_]\w*\s*)?\(")
+IF_OPEN = re.compile(r"\b(?:else)?if\s*\(")
+HEREDOC = re.compile(r"<<<[ \t]*(['\"]?)([A-Za-z_]\w*)\1\r?\n")
 
 
-def function_before(text, offset):
-    """Name of the last function declared before offset, or None."""
-    names = FUNCTION_NAME.findall(text[:offset])
-    return names[-1] if names else None
+def _blank(buf, start, end):
+    for i in range(start, end):
+        if buf[i] not in "\r\n":
+            buf[i] = " "
 
 
-def function_body(text, offset):
-    """The text from the function declared before offset to the next declaration."""
-    starts = [m.start() for m in FUNCTION_NAME.finditer(text)]
-    start = max((i for i in starts if i <= offset), default=0)
-    end = min((i for i in starts if i > offset), default=len(text))
-    return text[start:end]
+def php_views(text):
+    """Two copies of PHP source with the same offsets and line numbers: one
+    with comments blanked, one with comments and the contents of strings and
+    heredocs blanked too. Patterns that read a string, such as the '8.2' of a
+    version_compare(), use the first; structure (braces, calls, statements)
+    uses the second, so nothing in a comment or a string can be mistaken for
+    code."""
+    code, skeleton = list(text), list(text)
+    size, i = len(text), 0
+    while i < size:
+        char = text[i]
+        if text.startswith("//", i) or (char == "#" and not text.startswith("#[", i)):
+            end = text.find("\n", i)
+            end = size if end < 0 else end
+            stop = text.find("?>", i, end)
+            end = end if stop < 0 else stop
+            _blank(code, i, end)
+            _blank(skeleton, i, end)
+            i = end
+        elif text.startswith("/*", i):
+            end = text.find("*/", i + 2)
+            end = size if end < 0 else end + 2
+            _blank(code, i, end)
+            _blank(skeleton, i, end)
+            i = end
+        elif char in "'\"`":
+            end = i + 1
+            while end < size and text[end] != char:
+                end += 2 if text[end] == "\\" else 1
+            _blank(skeleton, i + 1, min(end, size))
+            i = end + 1
+        elif text.startswith("<<<", i) and (m := HEREDOC.match(text, i)):
+            closing = re.compile(r"^[ \t]*" + re.escape(m.group(2)) + r"\b", re.M).search(text, m.end())
+            end = closing.start() if closing else size
+            _blank(skeleton, m.end(), end)
+            i = end
+        else:
+            i += 1
+    return "".join(code), "".join(skeleton)
 
 
-def helper_refuses(text, name):
-    """True when an install, enable, upgrade or check_config hook calls the
-    helper `name` and refuses in the same function ("if (!name()) { ...return
-    false; }", "name() === false", a stored result), or returns it. A helper
-    that nothing calls, that only a non-hook function calls, or that only
-    gates a require_once ("if (name()) { ... }") is not a guard."""
+def match_close(text, start, opener, closer):
+    """Index of the bracket that closes the one at text[start], or -1."""
+    depth = 0
+    for i in range(start, len(text)):
+        if text[i] == opener:
+            depth += 1
+        elif text[i] == closer:
+            depth -= 1
+            if depth == 0:
+                return i
+    return -1
+
+
+def signature_end(text, start):
+    """Index of the '{', ';' or '}' that follows a parameter list (past any
+    return type or use clause), or the end of the text."""
+    m = re.compile(r"[{};]").search(text, start)
+    return m.start() if m else len(text)
+
+
+def php_functions(skeleton):
+    """Named functions declared outside any other function body, as
+    (name, declaration start, body open brace, body close brace) in order.
+    Closures and functions declared inside a body belong to that body."""
+    found, pos = [], 0
+    while m := FUNCTION_DECL.search(skeleton, pos):
+        pos = m.end()
+        close_paren = match_close(skeleton, m.end() - 1, "(", ")")
+        if close_paren < 0:
+            continue
+        brace = signature_end(skeleton, close_paren + 1)
+        if brace >= len(skeleton) or skeleton[brace] != "{":
+            continue
+        close = match_close(skeleton, brace, "{", "}")
+        close = len(skeleton) - 1 if close < 0 else close
+        found.append((m.group(1), m.start(), brace, close))
+        pos = close + 1
+    return found
+
+
+def without_nested_functions(skeleton, functions):
+    """The skeleton with every closure and nested named function inside a
+    function body blanked, so a return or a call in one is not the body's."""
+    flat = list(skeleton)
+    for _name, _start, brace, close in functions:
+        pos = brace + 1
+        while (m := CLOSURE.search(skeleton, pos, close)) is not None:
+            close_paren = match_close(skeleton, m.end() - 1, "(", ")")
+            body = signature_end(skeleton, close_paren + 1) if close_paren >= 0 else close
+            if body >= close or skeleton[body] != "{":
+                pos = m.end()
+                continue
+            end = match_close(skeleton, body, "{", "}")
+            end = close if end < 0 else end
+            _blank(flat, m.start(), end + 1)
+            pos = end + 1
+    return "".join(flat)
+
+
+def statement_end(text, start):
+    """Index of the ';' that ends the statement starting at start."""
+    depth = 0
+    for i in range(start, len(text)):
+        if text[i] in "([{":
+            depth += 1
+        elif text[i] in ")]}":
+            depth -= 1
+        elif text[i] == ";" and depth <= 0:
+            return i
+    return len(text)
+
+
+def php_ifs(flat, first, last):
+    """The if and elseif statements between first and last as dicts: the
+    condition span, the controlled block's interior text, and the statement
+    that follows the whole if."""
+    found, pos = [], first
+    while (m := IF_OPEN.search(flat, pos, last)) is not None:
+        pos = m.end()
+        close_paren = match_close(flat, m.end() - 1, "(", ")")
+        if close_paren < 0:
+            continue
+        i = close_paren + 1
+        while i < last and flat[i].isspace():
+            i += 1
+        if i >= last or flat[i] == ":":
+            continue
+        if flat[i] == "{":
+            end = match_close(flat, i, "{", "}")
+            if end < 0:
+                continue
+            block, after = flat[i + 1 : end], end + 1
+        else:
+            end = statement_end(flat, i)
+            block, after = flat[i : end + 1], end + 1
+        found.append({"cond": (m.end(), close_paren), "block": block, "after": flat[after:last]})
+    return found
+
+
+def top_level(text):
+    """Text with everything inside nested braces blanked, so a refusal that
+    only some paths reach does not count as the block's own."""
+    out, depth = [], 0
+    for char in text:
+        if char == "{":
+            depth += 1
+            out.append(" ")
+        elif char == "}":
+            depth -= 1
+            out.append(" ")
+        else:
+            out.append(char if depth == 0 or char in "\r\n" else " ")
+    return "".join(out)
+
+
+def split_top(text, separator):
+    """Split on a separator that sits outside any parentheses, as (start, end) spans."""
+    spans, depth, start, i = [], 0, 0, 0
+    while i < len(text):
+        if text[i] in "([":
+            depth += 1
+        elif text[i] in ")]":
+            depth -= 1
+        elif depth == 0 and text.startswith(separator, i):
+            spans.append((start, i))
+            start, i = i + len(separator), i + len(separator) - 1
+        i += 1
+    spans.append((start, len(text)))
+    return spans
+
+
+def calls_to(text, name):
+    """(start, end) of each call of the plain function `name`, with its arguments."""
+    spans = []
     for m in re.finditer(r"(?<![\w$>:])" + re.escape(name) + r"\s*\(", text):
-        before = text[: m.start()]
-        if re.search(r"\bfunction\s+$", before[-20:]):
+        if re.search(r"\bfunction\s*&?\s*$", text[max(0, m.start() - 20) : m.start()]):
             continue
-        hook = function_before(text, m.start())
-        if not INSTALL_HOOK.fullmatch(hook or ""):
-            continue
-        line = before[before.rfind("\n") + 1 :]
-        if re.search(r"\breturn\s+!?\s*$", line) or REFUSAL.search(function_body(text, m.start())):
+        end = match_close(text, m.end() - 1, "(", ")")
+        if end >= 0:
+            spans.append((m.start(), end + 1))
+    return spans
+
+
+def mark_calls(text, name, variable=None):
+    """The text with each call of `name`, and each use of `variable`, as "@H"."""
+    for start, end in reversed(calls_to(text, name)):
+        text = text[:start] + "@H" + text[end:]
+    if variable:
+        text = re.sub(re.escape(variable) + r"(?!\w)", "@H", text)
+    return text
+
+
+NEGATIVE = re.compile(r"!@H|@H===?false|false===?@H")
+
+
+def refuses_when_false(condition, name, variable=None):
+    """True when the condition is true exactly because the helper said no:
+    "!h()", "h() === false", "h() == false", "false === h()", alone or as one
+    of several alternatives joined by "||"."""
+    marked = mark_calls(condition, name, variable)
+    for start, end in split_top(marked, "||"):
+        part = re.sub(r"[\s()]", "", marked[start:end])
+        if NEGATIVE.fullmatch(part):
             return True
     return False
 
 
-def returned_guard_enforced(text, offset):
-    """True when a returned ">=" test is a hook itself, or a helper that a
-    hook calls to refuse an older PHP."""
-    name = function_before(text, offset)
-    return name is None or bool(INSTALL_HOOK.fullmatch(name)) or helper_refuses(text, name)
+def passes_when_true(condition, name, variable=None):
+    """True when the condition is just the helper's result."""
+    return re.sub(r"[\s()]", "", mark_calls(condition, name, variable)) == "@H"
+
+
+def block_refuses(block, hook):
+    """True when the block, at its own level, refuses: returns false, dies,
+    exits or throws. A bare return (or null, or 0) refuses too, but only in a
+    check_config hook that otherwise returns true, since Cacti reads that
+    hook's result as true or false and an install hook's only as exactly false."""
+    own = top_level(block)
+    if re.search(r"\breturn\s+false\s*;|\b(?:die|exit|throw)\b", own, re.I):
+        return True
+    name, body = hook
+    return (
+        name.endswith("_check_config")
+        and bool(re.search(r"\breturn\s+true\s*;", body, re.I))
+        and bool(re.search(r"\breturn\s*(?:null|0)?\s*;", own, re.I))
+    )
+
+
+def hook_refuses(hook, name):
+    """True when the hook (name, text) refuses on the helper `name` returning
+    false: an if on the call, or on a variable it was stored in, whose block
+    refuses; the same if with a block that returns true followed by a return
+    false; or, in check_config, returning the helper's result."""
+    hook_name, body = hook
+    ifs = php_ifs(body, 0, len(body))
+    for found in ifs:
+        condition = body[found["cond"][0] : found["cond"][1]]
+        if refuses_when_false(condition, name) and block_refuses(found["block"], hook):
+            return True
+        if (
+            passes_when_true(condition, name)
+            and re.fullmatch(r"\s*return\s+true\s*;?\s*", top_level(found["block"]), re.I)
+            and re.match(r"\s*return\s+false\s*;", found["after"], re.I)
+        ):
+            return True
+    for m in re.finditer(r"(\$\w+)\s*=\s*(?=(?<![\w$>:])" + re.escape(name) + r"\s*\()", body):
+        call = calls_to(body[m.end() :], name)
+        if not call or call[0][0] != 0 or not re.match(r"\s*;", body[m.end() + call[0][1] :]):
+            continue
+        stored = m.end() + call[0][1]
+        for found in ifs:
+            if found["cond"][0] < stored or re.search(
+                re.escape(m.group(1)) + r"\s*=(?!=)", body[stored : found["cond"][0]]
+            ):
+                continue
+            condition = body[found["cond"][0] : found["cond"][1]]
+            if refuses_when_false(condition, name, m.group(1)) and block_refuses(found["block"], hook):
+                return True
+    if hook_name.endswith("_check_config"):
+        for m in re.finditer(r"\breturn\b", body):
+            expression = mark_calls(body[m.end() : statement_end(body, m.end())], name)
+            expression = re.sub(r"[\s()]", "", re.sub(r"\(\s*bool\s*\)", "", expression))
+            if re.fullmatch(r"@H(?:&&[^|]*)?", expression):
+                return True
+    return False
+
+
+class PhpSource:
+    """setup.php parsed enough to tell what a hook refuses on."""
+
+    def __init__(self, text):
+        self.code, skeleton = php_views(text)
+        self.functions = php_functions(skeleton)
+        self.flat = without_nested_functions(skeleton, self.functions)
+
+    def function_at(self, offset):
+        """The function whose body holds offset, or None for top-level code."""
+        return next((f for f in self.functions if f[2] <= offset <= f[3]), None)
+
+    def hooks(self):
+        for name, _start, brace, close in self.functions:
+            if INSTALL_HOOK.fullmatch(name):
+                yield name, self.flat[brace + 1 : close]
+
+    def helper_refuses(self, name):
+        """True when an install, enable, upgrade or check_config hook refuses
+        on the helper `name`. A helper that nothing calls, that only a
+        non-hook function calls, or that only gates a require_once is not a
+        guard."""
+        return any(hook_refuses(hook, name) for hook in self.hooks())
+
+    def enforced(self, offset, kind, end):
+        """True when the version test at offset refuses an older PHP."""
+        function = self.function_at(offset)
+        if kind == RETURNED:
+            if function is None:
+                return True
+            if re.fullmatch(r"plugin_\w+?_(?:install|check_config)", function[0]):
+                return True
+            return self.helper_refuses(function[0])
+        for found in php_ifs(self.flat, 0, len(self.flat)):
+            start, stop = found["cond"]
+            if not start <= offset < stop:
+                continue
+            condition = self.flat[start:stop]
+            first, last = next(
+                (s, e) for s, e in split_top(condition, "||") if s <= offset - start < e or e == len(condition)
+            )
+            if len(split_top(condition[first:last], "&&")) > 1:
+                return False
+            if function is None:
+                return block_refuses(found["block"], ("", ""))
+            hook = (function[0], self.flat[function[2] + 1 : function[3]])
+            if INSTALL_HOOK.fullmatch(function[0]):
+                return block_refuses(found["block"], hook)
+            return block_refuses(found["block"], hook) and self.helper_refuses(function[0])
+        return False
 
 
 def guard_floor(setup_text):
     """The PHP version setup.php refuses below, as (version, line)."""
+    source = PhpSource(setup_text)
     best = None
     for pattern, kind in GUARD_PATTERNS:
-        for m in pattern.finditer(setup_text):
+        for m in pattern.finditer(source.code):
+            if source.flat[m.start()].isspace() or source.flat[m.start()] != source.code[m.start()]:
+                continue
             line_start = setup_text.rfind("\n", 0, m.start()) + 1
-            if kind == RETURNED and not re.match(r"\s*return\b", setup_text[line_start : m.start()]):
+            if kind == RETURNED and not re.match(r"\s*return\b", source.flat[line_start : m.start()]):
                 continue
-            if kind == RETURNED and not returned_guard_enforced(setup_text, m.start()):
-                continue
-            if kind == BELOW and not refuses(setup_text, m.end()):
+            if not source.enforced(m.start(), kind, m.end()):
                 continue
             version = (int(m.group(1)), int(m.group(2)) if m.lastindex and m.lastindex >= 2 else 0)
             if best is None or vcmp(version, best[0]) > 0:

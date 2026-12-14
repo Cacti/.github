@@ -36,19 +36,33 @@ With `mode: blocking`, an error fails the check.
   deprecations and recommendations, and statements about Cacti's own PHP
   requirement, are ignored. Then:
   - stated floors that disagree with each other, or with an `INFO` `php` key, are errors;
-  - a floor that `setup.php` does not enforce is an error. The guard is
-    a refusal in `setup.php`: a "below" test (`PHP_VERSION_ID < 80200`,
-    `version_compare(PHP_VERSION, '8.2', '<')`, a negated `>=` test or
-    `PHP_MAJOR_VERSION < 8`) whose block returns false, dies, exits, throws,
-    or calls `raise_message()` or `cacti_log()`; or
-    `return PHP_VERSION_ID >= 80200;` (or the `version_compare()` form) in an
-    install, enable, upgrade or check_config hook, or in a support helper
-    such as `npc_php_supported()` that an install, enable, upgrade or
-    check_config hook calls and then refuses on (`if (!npc_php_supported()) {
-    ...return false; }`) or returns. A helper that nothing calls, that only a
-    non-hook function calls, or that only gates a `require_once` as in
-    `if (reportit_php_supported())`, is not a guard. A feature switch such as `if (PHP_VERSION_ID >= 80100)`, or a
-    polyfill under `if (PHP_VERSION_ID < 80300)`, is not a guard;
+  - a floor that `setup.php` does not enforce is an error. The check reads
+    `setup.php` with comments and the contents of strings blanked, and finds
+    functions by brace matching, so text in a comment or a string counts for
+    nothing. A guard is a refusal that the version test controls:
+    - a "below" test (`PHP_VERSION_ID < 80200`,
+      `version_compare(PHP_VERSION, '8.2', '<')`, a negated `>=` test or
+      `PHP_MAJOR_VERSION < 8`) as the condition of an `if` whose own block
+      (not a nested one) returns false, dies, exits or throws, in an install,
+      enable, upgrade or check_config hook or in top-level code;
+    - `return PHP_VERSION_ID >= 80200;` (or the `version_compare()` form) in
+      an install or check_config hook, or in a support helper such as
+      `npc_php_supported()`;
+    - a helper counts only when an install, enable, upgrade or check_config
+      hook refuses on its result: `if (!helper()) {`, `if (!(helper())) {`,
+      `helper() === false` or `== false`, `false === helper()`, or a stored
+      `$ok = helper();` tested the same way, with a block that returns
+      false, dies, exits or throws; `if (helper()) { return true; }` followed
+      by `return false;`; or, in check_config only, `return helper();`
+      (Cacti reads that result as true or false; `return !helper();` is
+      backwards and does not count). A bare `return;` refuses only in a
+      check_config hook that also returns true.
+    A helper that nothing calls, that is only called outside a hook, whose
+    result is ignored, or that only gates a `require_once` as in
+    `if (reportit_php_supported())`, is not a guard. Neither is a log or a
+    `raise_message()` without a refusal, a refusal elsewhere in the hook, or a
+    feature switch such as `if (PHP_VERSION_ID >= 80100)` or a polyfill under
+    `if (PHP_VERSION_ID < 80300)`;
   - a guard that enforces a different version is an error;
   - a floor without an `INFO` `php` key is a notice. Cacti does not read the
     key, but it records the floor where tools can find it (thold declares
