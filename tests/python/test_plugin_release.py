@@ -120,6 +120,96 @@ class VersionTest(unittest.TestCase):
         self.assertIsNone(pr.php_first_cacti((7, 2)))
 
 
+# Guards as the 2026-12-13 plugin releases ship them (setup.php at flowview
+# v5.1.2, maint v2.0.1, npc v4.0.1 and reportit v4.0.1, trimmed to the lines
+# that matter). Each tests the PHP version in a helper that install, upgrade
+# or check_config call, rather than inline.
+REAL_GUARDS = {
+    "flowview v5.1.2": (
+        (8, 2),
+        """function flowview_php_supported(?int $version_id = null): bool {
+	return ($version_id ?? PHP_VERSION_ID) >= 80200;
+}
+
+// includes/nbar_common.php does not parse before PHP 8.0, so on an older PHP it
+// stays unloaded and this file can still report the requirement.
+if (PHP_VERSION_ID >= 80000) {
+	require_once(__DIR__ . '/includes/nbar_common.php');
+}
+
+function plugin_flowview_install(?int $php_version_id = null): bool {
+	if (!flowview_php_supported($php_version_id)) {
+		$message = flowview_php_unsupported_message($php_version_id);
+		cacti_log($message, true, 'FLOWVIEW');
+
+		if (PHP_SAPI !== 'cli') {
+			raise_message('flowview_php_version', $message, MESSAGE_LEVEL_ERROR);
+		}
+
+		return false;
+	}
+}
+""",
+    ),
+    "maint v2.0.1": (
+        (8, 0),
+        """function plugin_maint_install(?int $php_version_id = null): ?bool {
+	global $config;
+
+	if (!maint_php_supported($php_version_id)) {
+		cacti_log(maint_php_unsupported_message($php_version_id), false, 'MAINT');
+
+		return false;
+	}
+}
+
+function maint_php_supported(?int $version_id = null): bool {
+	return ($version_id ?? PHP_VERSION_ID) >= 80000;
+}
+""",
+    ),
+    "npc v4.0.1": (
+        (8, 2),
+        """function npc_php_supported(?int $version_id = null): bool {
+	return ($version_id ?? PHP_VERSION_ID) >= 80200;
+}
+
+function plugin_npc_check_config(?int $php_version_id = null) {
+	if (!npc_php_supported($php_version_id)) {
+		cacti_log(npc_php_unsupported_message($php_version_id), false, 'NPC');
+
+		return false;
+	}
+
+	return true;
+}
+""",
+    ),
+    "reportit v4.0.1": (
+        (8, 1),
+        """function reportit_php_supported(?int $version_id = null): bool {
+	return ($version_id ?? PHP_VERSION_ID) >= 80100;
+}
+
+// lib/funct_compat.php does not parse before PHP 8.1, so on an older PHP it
+// stays unloaded and this file can still report the requirement.
+if (reportit_php_supported()) {
+	require_once(__DIR__ . '/lib/funct_compat.php');
+}
+
+function plugin_reportit_install(?int $php_version_id = null): ?bool {
+	if (!reportit_php_supported($php_version_id)) {
+		$message = reportit_php_unsupported_message($php_version_id);
+		cacti_log($message, true, 'REPORTIT');
+
+		return false;
+	}
+}
+""",
+    ),
+}
+
+
 class FloorTextTest(unittest.TestCase):
     def test_wrapped_list_item_and_test_suite_aside(self):
         text = "* PHP 8.1 or later (the test suite needs PHP 8.2 or later)\n"
@@ -152,6 +242,38 @@ class FloorTextTest(unittest.TestCase):
             pr.guard_floor("if (version_compare(PHP_VERSION, '8.2', '<')) {\n\treturn false;\n}"), ((8, 2), 1)
         )
         self.assertIsNone(pr.guard_floor("if (version_compare($config['cacti_version'], '1.2') < 0) {"))
+
+    def test_helper_guards_in_shipped_releases(self):
+        for name, (version, text) in REAL_GUARDS.items():
+            with self.subTest(name):
+                for prefix in ("", "function unrelated_first() {\n\treturn 1;\n}\n\n"):
+                    guard = pr.guard_floor(prefix + text)
+                    self.assertEqual(guard[0] if guard else None, version)
+
+    def test_helper_that_nothing_calls_is_not_a_guard(self):
+        text = "function x_php_supported() {\n\treturn PHP_VERSION_ID >= 80200;\n}\n"
+        self.assertIsNone(pr.guard_floor(text))
+
+    def test_helper_used_as_a_feature_switch_is_not_a_guard(self):
+        text = (
+            "function x_php_supported() {\n\treturn PHP_VERSION_ID >= 80200;\n}\n"
+            "if (x_php_supported()) {\n\trequire_once(__DIR__ . '/lib/compat.php');\n}\n"
+        )
+        self.assertIsNone(pr.guard_floor(text))
+
+    def test_helper_returned_from_check_config_is_a_guard(self):
+        text = (
+            "function x_php_supported() {\n\treturn PHP_VERSION_ID >= 80200;\n}\n"
+            "function plugin_x_check_config() {\n\treturn x_php_supported();\n}\n"
+        )
+        self.assertEqual(pr.guard_floor(text), ((8, 2), 2))
+
+    def test_helper_called_where_nothing_is_refused_is_not_a_guard(self):
+        text = (
+            "function x_php_supported() {\n\treturn PHP_VERSION_ID >= 80200;\n}\n"
+            "function x_show() {\n\tif (!x_php_supported()) {\n\t\t$note = 'old PHP';\n\t}\n}\n"
+        )
+        self.assertIsNone(pr.guard_floor(text))
 
     def test_negated_and_major_guards_refuse(self):
         for text, version in (

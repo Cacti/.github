@@ -407,6 +407,40 @@ def refuses(text, offset):
     return bool(REFUSAL.search(window if brace < 0 else window[:brace]))
 
 
+INSTALL_HOOK = re.compile(r"plugin_\w+?_(?:install|enable|upgrade|check_config|check_upgrade)")
+FUNCTION_NAME = re.compile(r"\bfunction\s+(\w+)\s*\(")
+
+
+def function_before(text, offset):
+    """Name of the last function declared before offset, or None."""
+    names = FUNCTION_NAME.findall(text[:offset])
+    return names[-1] if names else None
+
+
+def helper_refuses(text, name):
+    """True when setup.php calls the helper `name` where an older PHP is
+    refused: "if (!name(...)) { ...return false... }", or "return name(...)"
+    or "return !name(...)" inside an install, enable, upgrade or
+    check_config hook. A helper that is declared but never called, or only
+    used as a feature switch ("if (name()) { ... }"), is not a guard."""
+    for m in re.finditer(r"(?<![\w$>:])(!\s*)?" + re.escape(name) + r"\s*\(", text):
+        if re.search(r"\bfunction\s+$", text[max(0, m.start() - 20) : m.start()]):
+            continue
+        before = text[text.rfind("\n", 0, m.start()) + 1 : m.start()]
+        if m.group(1) and refuses(text, m.end()):
+            return True
+        if re.search(r"\breturn\s+$", before) and INSTALL_HOOK.fullmatch(function_before(text, m.start()) or ""):
+            return True
+    return False
+
+
+def returned_guard_enforced(text, offset):
+    """True when a returned ">=" test is a hook itself, or a helper that a
+    hook calls to refuse an older PHP."""
+    name = function_before(text, offset)
+    return name is None or bool(INSTALL_HOOK.fullmatch(name)) or helper_refuses(text, name)
+
+
 def guard_floor(setup_text):
     """The PHP version setup.php refuses below, as (version, line)."""
     best = None
@@ -414,6 +448,8 @@ def guard_floor(setup_text):
         for m in pattern.finditer(setup_text):
             line_start = setup_text.rfind("\n", 0, m.start()) + 1
             if kind == RETURNED and not re.match(r"\s*return\b", setup_text[line_start : m.start()]):
+                continue
+            if kind == RETURNED and not returned_guard_enforced(setup_text, m.start()):
                 continue
             if kind == BELOW and not refuses(setup_text, m.end()):
                 continue

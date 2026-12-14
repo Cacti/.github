@@ -41,9 +41,12 @@ With `mode: blocking`, an error fails the check.
     `version_compare(PHP_VERSION, '8.2', '<')`, a negated `>=` test or
     `PHP_MAJOR_VERSION < 8`) whose block returns false, dies, exits, throws,
     or calls `raise_message()` or `cacti_log()`; or
-    `return PHP_VERSION_ID >= 80200;` (or the `version_compare()` form) in a
-    support helper, as thold and audit use in their install and check_config
-    functions. A feature switch such as `if (PHP_VERSION_ID >= 80100)`, or a
+    `return PHP_VERSION_ID >= 80200;` (or the `version_compare()` form) in an
+    install, enable, upgrade or check_config hook, or in a support helper
+    such as `npc_php_supported()` that a hook calls as
+    `if (!npc_php_supported()) { ...return false; }` or returns. A helper
+    that nothing calls, or that only gates a `require_once` as in
+    `if (reportit_php_supported())`, is not a guard. A feature switch such as `if (PHP_VERSION_ID >= 80100)`, or a
     polyfill under `if (PHP_VERSION_ID < 80300)`, is not a guard;
   - a guard that enforces a different version is an error;
   - a floor without an `INFO` `php` key is a notice. Cacti does not read the
