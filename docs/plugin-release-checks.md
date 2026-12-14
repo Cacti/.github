@@ -68,15 +68,16 @@ release or tag event.
   row of the versions table must match `INFO`'s version and compat, and a
   phrase such as "the 3.0 development branch" must match the version.
 - On a release or tag, the tag must name the `INFO` version (`v5.0.1` or `5.0.1`).
-- The version must not already be tagged, and must be above every release
-  tag reachable from the new commit, so a maintenance release such as 1.0.1
-  after 2.0 compares with its own branch. Skipping a version (1.1.4 to 4.0) is
+- The version must not already be tagged (`v3.0` and `3.0.0` are the same
+  version), and no release tag on the same or a lower release line may be
+  higher: a maintenance release such as 1.0.1 after 2.0 is allowed, 1.0.1
+  after 1.0.2 is not. Skipping a version (1.1.4 to 4.0) is
   a warning.
 
 ### Semver gate (version changes and releases)
 
-The new version is compared with the newest release tag below it that the
-new commit descends from. Each
+The new version is compared with the newest release tag below it, on any
+branch; a notice says so when that tag is not an ancestor of the new commit. Each
 finding names the file and line that caused it; a removal names where the
 removed item was defined at the previous tag, and that location is left out
 of the file annotations because the file may no longer exist.
@@ -118,10 +119,20 @@ the report.
   `Semver-Override: <reason>`;
 - a line in the version's CHANGELOG section: `semver-override: <reason>`.
 
-With an override, the gate's findings become notices. In `blocking` mode a
-pull request accepts only the label, which needs triage access: a pull request
-author can write a commit trailer or a CHANGELOG line, so those are listed as
-not applied. Release and tag events accept all three.
+With an override, the gate's findings become notices, and each accepted
+override is reported as a warning so the comment or release issue shows it.
+
+In `blocking` mode only sources a maintainer controls count, since any
+contributor can write a commit trailer or a CHANGELOG line:
+
+- on a pull request, the `semver-override` label (it needs triage access);
+- on a release or tag push, the label of the merged pull request that
+  brought in the tagged commit (read through the API), or a
+  `Semver-Override: <reason>` trailer in the annotated tag message or in the
+  tagged commit itself.
+
+Other overrides are listed as not applied. In `advisory` mode all of them
+apply.
 
 ### Published releases
 
@@ -132,7 +143,8 @@ check also fails.
 
 ## Jobs and permissions
 
-The workflow declares `permissions: {}`. Its `checks` job has `contents: read`,
+The workflow declares `permissions: {}`. Its `checks` job has `contents: read`
+and `pull-requests: read` (to read the labels behind a release tag),
 checks out the plugin with full history and the scripts from `Cacti/.github`
 at `workflow_ref`, and builds the report. The `report` job has
 `contents: read`, `pull-requests: write` and `issues: write`, checks out only

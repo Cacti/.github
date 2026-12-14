@@ -941,42 +941,95 @@ def enclosing_function(text, line):
     return name
 
 
-def release_tags(repo, merged=None):
-    """{version: tag} for the tags that name a version; with merged, only
-    the tags reachable from that commit."""
+def release_tags(repo):
+    """{version: tag} for the tags that name a version."""
     tags = {}
-    args = ["tag", "-l"] + ([f"--merged={merged}"] if merged else [])
-    for tag in git(repo, *args).decode().split():
+    for tag in git(repo, "tag", "-l").decode().split():
         version = tag_version(tag)
         if version and (version not in tags or tag.startswith("v")):
             tags[version] = tag
     return tags
 
 
-def overrides(repo, old, new, section_lines, labels, label_only=False):
-    """The overrides that apply, and those ignored because only a label is
-    accepted: a label needs triage access, while a pull request author can
-    write a commit trailer or a CHANGELOG line."""
-    found = []
+def is_ancestor(repo, older, newer):
+    result = subprocess.run(
+        ["git", "merge-base", "--is-ancestor", older, newer], cwd=repo, capture_output=True, check=False
+    )
+    return result.returncode == 0
+
+
+def tag_for(tags, version):
+    """The tag naming version, comparing 3.0 and 3.0.0 as equal, or None."""
+    return next((t for v, t in tags.items() if vcmp(v, version) == 0), None)
+
+
+OVERRIDE_TRAILER = re.compile(r"^Semver-Override:[ \t]*(\S.*)$", re.I | re.M)
+
+
+def merged_pull_request_labels(sha, token, repository):
+    """Labels of the merged pull requests that contain sha, from the API."""
+    if not (token and repository and re.fullmatch(r"[\w.-]+/[\w.-]+", repository)):
+        return []
+    try:
+        pulls = api_get(f"{API}/repos/{repository}/commits/{sha}/pulls", token)
+    except (urllib.error.URLError, OSError, ValueError):
+        return []
+    if not isinstance(pulls, list):
+        return []
+    return [
+        str(label.get("name", ""))
+        for pull in pulls
+        if isinstance(pull, dict) and pull.get("merged_at")
+        for label in pull.get("labels") or []
+        if isinstance(label, dict)
+    ]
+
+
+def overrides(repo, old, new, section_lines, labels, tag=None, trusted_only=False):
+    """Return (applied, ignored) overrides.
+
+    A semver-override label needs triage access, and a release tag's message
+    and the tagged commit are written by whoever publishes the release. Any
+    contributor can write a commit trailer between the releases or a
+    CHANGELOG line, so with trusted_only (blocking mode) those are listed as
+    ignored instead of applied."""
+    trusted, authored = [], []
     for label in labels:
         if label.lower().startswith("semver-override"):
-            found.append(f"pull request label {label!r}")
-    authored = []
+            trusted.append(f"pull request label {label!r}")
+    tagged_sha = None
+    if tag:
+        tagged_sha = (
+            git(repo, "rev-parse", "--verify", "-q", f"refs/tags/{tag}^{{commit}}", check=False).decode().strip()
+        )
+    if tagged_sha:
+        message = git(repo, "for-each-ref", "--format=%(contents)", f"refs/tags/{tag}").decode(errors="replace")
+        commit = git(repo, "log", "-1", "--format=%B", tagged_sha).decode(errors="replace")
+        # A lightweight tag's contents are the commit message: count it once.
+        seen = set()
+        for source, text in ((f"tagged commit {tagged_sha[:7]}", commit), (f"tag {tag} message", message)):
+            for m in OVERRIDE_TRAILER.finditer(text):
+                value = m.group(1).strip()
+                if value not in seen:
+                    seen.add(value)
+                    trusted.append(f"{source}: Semver-Override: {value}")
     log = git(
-        repo, "log", "--format=%h%x1f%(trailers:key=Semver-Override,valueonly,separator=%x1e)%x1d", f"{old}..{new}"
+        repo, "log", "--format=%H%x1f%(trailers:key=Semver-Override,valueonly,separator=%x1e)%x1d", f"{old}..{new}"
     ).decode(errors="replace")
     for record in log.split("\x1d"):
         sha, _, values = record.strip().partition("\x1f")
+        if sha and sha == tagged_sha:
+            continue
         for value in filter(None, (v.strip() for v in values.split("\x1e"))):
-            authored.append(f"commit {sha} trailer Semver-Override: {value}")
+            authored.append(f"commit {sha[:7]} trailer Semver-Override: {value}")
     for line, text in section_lines:
         m = re.search(r"semver-override:\s*(.+)", text, re.I)
         if m:
             authored.append(f"CHANGELOG line {line}: {m.group(1).strip()}")
-    return (found, authored) if label_only else (found + authored, [])
+    return (trusted, authored) if trusted_only else (trusted + authored, [])
 
 
-def semver(repo, info_path, head="HEAD", tag=None, base=None, labels=(), label_only=False):
+def semver(repo, info_path, head="HEAD", tag=None, base=None, labels=(), trusted_only=False):
     """Return (findings, summary dict)."""
     head_tree = GitTree(repo, head)
     facts = plugin_facts(head_tree, info_path)
@@ -989,23 +1042,24 @@ def semver(repo, info_path, head="HEAD", tag=None, base=None, labels=(), label_o
         if base_facts and base_facts["version"] == new:
             return [], {"skipped": f"INFO version {vstr(new)} is unchanged"}
 
-    # A maintenance release (1.0.1 after 2.0) compares with the tags its
-    # branch descends from; a version tagged anywhere is already released.
-    all_tags = release_tags(repo)
-    tags = release_tags(repo, head)
+    # The baseline is the newest tag below the new version on any branch,
+    # so a tag cut elsewhere is not skipped. A higher tag is allowed only on
+    # a higher release line: 1.0.1 after 2.0 is a maintenance release, 1.0.1
+    # after 1.0.2 is not.
+    tags = release_tags(repo)
     if tag:
-        tags.pop(tag_version(tag), None)
-        all_tags.pop(tag_version(tag), None)
+        tags = {v: t for v, t in tags.items() if t != tag}
     found = []
     released = sorted(tags, key=vkey)
-    if new in all_tags or (released and vcmp(new, released[-1]) <= 0):
-        same = new in all_tags
+    same = tag_for(tags, new)
+    higher = [v for v in released if vcmp(v, new) > 0 and vkey(v)[:2] <= vkey(new)[:2]]
+    if same or higher:
         found.append(
             finding(
                 "version",
                 ERROR,
                 f"Version {vstr(new)} is "
-                + (f"already released as {all_tags[new]}" if same else f"lower than the released {tags[released[-1]]}"),
+                + (f"already released as {same}" if same else f"lower than the released {tags[higher[-1]]}"),
                 info_path,
                 facts["keys"]["version"][1],
             )
@@ -1015,6 +1069,14 @@ def semver(repo, info_path, head="HEAD", tag=None, base=None, labels=(), label_o
         return found, {"new": vstr(new), "previous": None}
     prev = older[-1]
     prev_tag = tags[prev]
+    if not is_ancestor(repo, f"refs/tags/{prev_tag}", head):
+        found.append(
+            finding(
+                "version",
+                NOTICE,
+                f"The previous release {prev_tag} is not an ancestor of this commit; it is still the baseline",
+            )
+        )
     actual = bump_level(prev, new)
     gap = version_gap(prev, new)
     if gap:
@@ -1077,12 +1139,16 @@ def semver(repo, info_path, head="HEAD", tag=None, base=None, labels=(), label_o
     if required <= actual:
         found += [finding("semver", NOTICE, d[1], d[2], d[3]) for d in detections if d[0] == PATCH]
         return found, summary
-    applied, ignored = overrides(repo, prev_tag, head, section_lines, labels, label_only)
+    applied, ignored = overrides(repo, prev_tag, head, section_lines, labels, tag, trusted_only)
     if ignored:
         summary["override_ignored"] = ignored
     severity = NOTICE if applied else ERROR
     if applied:
         summary["override"] = applied
+    # An accepted override stays visible: a warning keeps it in the pull
+    # request comment and opens the release issue.
+    for item in applied:
+        found.append(finding("semver", WARNING, f"Semver gate overridden by {item}"))
     for level, message, path, line, *at_base in detections:
         # A location at the previous tag names a file the new commit may not
         # have; "base" keeps it out of the file annotations.
@@ -1297,11 +1363,16 @@ def matrix(tree, info_path, releases, fallback_php):
 # ---------------------------------------------------------------------------
 
 
-def clean(text):
-    """Make text from the plugin repository safe inside a Markdown table cell
-    and a code span: no backticks, pipes, line breaks or mentions."""
-    text = re.sub(r"[\x00-\x1f\x7f]", " ", str(text)).replace("`", "'").replace("|", "\\|")
-    return text.replace("@", "&#64;")
+def code(text):
+    """Render text from the plugin repository as a Markdown code span that
+    is safe in a table cell. Inside a code span GitHub renders no links,
+    images, HTML, autolinks or mentions; the fence is longer than any run of
+    backticks in the text, and pipes are escaped so the cell does not split."""
+    text = re.sub(r"[\x00-\x1f\x7f]", " ", str(text)).replace("|", "\\|")
+    if not text.strip():
+        return ""
+    fence = "`" * (max((len(run) for run in re.findall(r"`+", text)), default=0) + 1)
+    return f"{fence} {text} {fence}"
 
 
 def render(report):
@@ -1317,23 +1388,21 @@ def render(report):
     if semver_summary.get("previous"):
         out.append("")
         out.append(
-            f"Version {semver_summary['new']} after {clean(semver_summary['previous'])}: "
+            f"Version {semver_summary['new']} after {code(semver_summary['previous'])}: "
             f"a {semver_summary['bump']} bump; the changes need at least {semver_summary['required']}."
         )
     elif semver_summary.get("skipped"):
         out.append("")
-        out.append(f"Semver gate skipped: {clean(semver_summary['skipped'])}.")
+        out.append(f"Semver gate skipped: {code(semver_summary['skipped'])}.")
     for item in semver_summary.get("override", []):
-        out.append(f"- Override: {clean(item)}")
+        out.append(f"- Override: {code(item)}")
     for item in semver_summary.get("override_ignored", []):
-        out.append(f"- Not applied in blocking mode (use the label): {clean(item)}")
+        out.append(f"- Not applied in blocking mode (use the label or the release tag): {code(item)}")
     if findings:
         out += ["", "| Severity | Check | Where | Finding |", "| --- | --- | --- | --- |"]
         for f in sorted(findings, key=lambda f: ({ERROR: 0, WARNING: 1, NOTICE: 2}[f["severity"]], f["check"])):
             where = f"{f['file']}:{f['line']}" if f.get("file") and f.get("line") else (f.get("file") or "")
-            out.append(
-                f"| {f['severity']} | {f['check']} | {('`' + clean(where) + '`') if where else ''} | {clean(f['message'])} |"
-            )
+            out.append(f"| {f['severity']} | {f['check']} | {code(where)} | {code(f['message'])} |")
     out += [
         "",
         "Overrides: a `semver-override` pull request label, a `Semver-Override: <reason>` commit trailer, "
@@ -1468,9 +1537,9 @@ def main(argv=None):
         if name == "semver":
             p.add_argument("--labels", default="[]", help="JSON list of pull request label names")
             p.add_argument(
-                "--label-overrides-only",
+                "--trusted-overrides-only",
                 action="store_true",
-                help="accept only a semver-override label, not a commit trailer or CHANGELOG line",
+                help="accept only a semver-override label or a trailer in the release tag or tagged commit",
             )
         if name == "matrix":
             p.add_argument("--fallback-php", default="8.2")
@@ -1520,6 +1589,14 @@ def main(argv=None):
         result = {"findings": lint(tree, args.info, cacti_releases(token), base, args.tag)}
     else:
         labels = json.loads(args.labels) if args.labels else []
+        if args.tag and args.trusted_overrides_only:
+            # A release has no pull request labels of its own; use the
+            # labels of the merged pull request that brought in the commit.
+            tagged = git(
+                args.plugin, "rev-parse", "--verify", "-q", f"refs/tags/{args.tag}^{{commit}}", check=False
+            ).decode()
+            if tagged.strip():
+                labels += merged_pull_request_labels(tagged.strip(), token, os.environ.get("GITHUB_REPOSITORY"))
         findings, summary = semver(
             args.plugin,
             args.info,
@@ -1527,7 +1604,7 @@ def main(argv=None):
             args.tag,
             args.base,
             [str(label) for label in labels if label],
-            args.label_overrides_only,
+            args.trusted_overrides_only,
         )
         result = {"findings": findings, "semver": summary}
     text = json.dumps(result, indent=2)

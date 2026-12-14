@@ -378,7 +378,10 @@ class SemverTest(RepoCase):
         self.commit("breaking/bad", trailer="Semver-Override: config changes only affect unsupported map files")
         found, summary = pr.semver(str(self.tmp), "INFO")
         self.assertEqual(errors(found), [])
-        self.assertTrue(found and all(f["severity"] == pr.NOTICE for f in found))
+        overridden = [f for f in found if f["severity"] == pr.WARNING]
+        self.assertEqual(len(overridden), 1)
+        self.assertIn("Semver gate overridden by commit", overridden[0]["message"])
+        self.assertTrue(all(f["severity"] == pr.NOTICE for f in found if f not in overridden))
         self.assertIn("Semver-Override: config changes only affect unsupported map files", summary["override"][0])
 
     def test_label_override(self):
@@ -391,10 +394,10 @@ class SemverTest(RepoCase):
     def test_blocking_pull_requests_accept_only_the_label(self):
         self.commit("breaking/base", tag="v2.1")
         self.commit("breaking/bad", trailer="Semver-Override: author says so")
-        found, summary = pr.semver(str(self.tmp), "INFO", label_only=True)
+        found, summary = pr.semver(str(self.tmp), "INFO", trusted_only=True)
         self.assertTrue(errors(found))
         self.assertIn("Semver-Override: author says so", summary["override_ignored"][0])
-        found, _ = pr.semver(str(self.tmp), "INFO", labels=["semver-override"], label_only=True)
+        found, _ = pr.semver(str(self.tmp), "INFO", labels=["semver-override"], trusted_only=True)
         self.assertEqual(errors(found), [])
 
     def test_maintenance_release_compares_with_its_branch(self):
@@ -419,6 +422,76 @@ class SemverTest(RepoCase):
         info = self.tmp / "INFO"
         info.write_text(info.read_text().replace("version = 2.1", "version = 3.0"))
         run_git(self.tmp, "commit", "-qam", "3.0 again")
+        self.assertIn("already released as v3.0", messages(errors(pr.semver(str(self.tmp), "INFO")[0])))
+
+    def set_version(self, version, message):
+        info = self.tmp / "INFO"
+        text = info.read_text()
+        current = next(line for line in text.splitlines() if line.startswith("version = "))
+        info.write_text(text.replace(current, f"version = {version}"))
+        run_git(self.tmp, "commit", "-qam", message)
+
+    def test_blocking_release_ignores_trailers_between_releases(self):
+        self.commit("breaking/base", tag="v2.1")
+        self.commit("breaking/bad", trailer="Semver-Override: contributor says so")
+        run_git(self.tmp, "commit", "-q", "--allow-empty", "-m", "release 2.2")
+        run_git(self.tmp, "tag", "v2.2")
+        found, summary = pr.semver(str(self.tmp), "INFO", tag="v2.2", trusted_only=True)
+        self.assertTrue(errors(found))
+        self.assertIn("contributor says so", summary["override_ignored"][0])
+
+    def test_blocking_release_accepts_the_tag_and_tagged_commit(self):
+        for how in ("annotated", "commit"):
+            with self.subTest(how=how):
+                self.setUp()
+                self.commit("breaking/base", tag="v2.1")
+                if how == "commit":
+                    self.commit("breaking/bad", trailer="Semver-Override: maintainer accepts")
+                    run_git(self.tmp, "tag", "v2.2")
+                else:
+                    self.commit("breaking/bad")
+                    run_git(self.tmp, "tag", "-a", "v2.2", "-m", "2.2\n\nSemver-Override: maintainer accepts")
+                found, summary = pr.semver(str(self.tmp), "INFO", tag="v2.2", trusted_only=True)
+                self.assertEqual(errors(found), [])
+                self.assertIn("maintainer accepts", summary["override"][0])
+                warned = [f for f in found if f["severity"] == pr.WARNING]
+                self.assertEqual(len(warned), 1)
+                self.assertIn("Semver gate overridden by", warned[0]["message"])
+
+    def test_release_reads_the_merged_pull_request_labels(self):
+        pulls = [
+            {"merged_at": "2026-12-01T00:00:00Z", "labels": [{"name": "semver-override"}]},
+            {"merged_at": None, "labels": [{"name": "semver-override-unmerged"}]},
+        ]
+        with mock.patch.object(pr, "api_get", return_value=pulls) as get:
+            labels = pr.merged_pull_request_labels("a" * 40, "t", "Cacti/plugin_x")
+        self.assertEqual(labels, ["semver-override"])
+        self.assertTrue(get.call_args[0][0].endswith(f"/repos/Cacti/plugin_x/commits/{'a' * 40}/pulls"))
+        self.assertEqual(pr.merged_pull_request_labels("a" * 40, "t", "bad repo"), [])
+
+    def test_unreachable_newer_tag_is_still_the_baseline(self):
+        self.commit("breaking/base", tag="v2.1")
+        run_git(self.tmp, "checkout", "-q", "-b", "side")
+        self.set_version("2.2", "2.2 on a side branch")
+        run_git(self.tmp, "tag", "v2.2")
+        run_git(self.tmp, "checkout", "-q", "main")
+        self.set_version("2.3", "2.3")
+        found, summary = pr.semver(str(self.tmp), "INFO")
+        self.assertEqual(summary["previous"], "v2.2")
+        self.assertIn("v2.2 is not an ancestor", messages(found))
+
+    def test_lower_version_on_the_same_line_fails(self):
+        self.commit("breaking/base", tag="v2.1")
+        run_git(self.tmp, "checkout", "-q", "-b", "side")
+        self.set_version("2.1.2", "2.1.2")
+        run_git(self.tmp, "tag", "v2.1.2")
+        run_git(self.tmp, "checkout", "-q", "main")
+        self.set_version("2.1.1", "2.1.1")
+        self.assertIn("lower than the released v2.1.2", messages(errors(pr.semver(str(self.tmp), "INFO")[0])))
+
+    def test_three_zero_zero_matches_tag_three_zero(self):
+        self.commit("breaking/good", tag="v3.0")
+        self.set_version("3.0.0", "3.0.0")
         self.assertIn("already released as v3.0", messages(errors(pr.semver(str(self.tmp), "INFO")[0])))
 
     def test_release_prepared_as_a_major_and_renumbered(self):
@@ -515,9 +588,20 @@ class PublishTest(unittest.TestCase):
         self.assertEqual(status, 0)
         self.assertIn("::warning file=CHANGELOG.md,line=6::", out)
         self.assertIn("a patch bump; the changes need at least minor", summary)
-        self.assertNotIn("`x`", summary)
-        self.assertIn("\\|", summary)
-        self.assertIn("&#64;someone", summary)
+        self.assertIn("`` CHANGELOG lists a feature: `x` \\| @someone ``", summary)
+
+    def test_repository_text_cannot_inject_markup(self):
+        hostile = (
+            "* feature: ![x](http://example.invalid/i.png) <img src=x onerror=alert(1)> "
+            "[link](http://example.invalid) http://example.invalid ``` @someone"
+        )
+        body = pr.render({"findings": [pr.finding("semver", pr.ERROR, hostile, "CHANGELOG.md", 3)]})
+        row = next(line for line in body.splitlines() if line.startswith("| error |"))
+        cell = row.split(" | ")[-1].removesuffix(" |")
+        # One code span whose fence is longer than the ``` run inside it.
+        self.assertTrue(cell.startswith("```` ") and cell.endswith(" ````"), cell)
+        self.assertEqual(cell.count("````"), 2)
+        self.assertNotIn("|", cell.replace("\\|", ""))
 
     def test_blocking_fails_on_an_error(self):
         status, out, _ = self.run_publish("blocking")

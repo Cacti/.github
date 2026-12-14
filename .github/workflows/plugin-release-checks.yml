@@ -45,6 +45,7 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
+      pull-requests: read   # labels of the pull request behind a release tag
     concurrency:
       group: plugin-release-checks-${{ github.repository }}-${{ github.event.pull_request.number || github.ref }}
       cancel-in-progress: true
@@ -133,13 +134,15 @@ jobs:
           TAG: ${{ steps.inputs.outputs.tag }}
           LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
           MODE: ${{ inputs.mode }}
+          # Reads the labels of the merged pull request behind a release tag.
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           args=(--plugin plugin --info "$PLUGIN_INFO" --out release-checks/semver.json --labels "${LABELS:-[]}")
-          # In blocking mode a pull request author must not be able to clear
-          # the gate with a commit trailer or CHANGELOG line; only a label,
-          # which needs triage access, overrides it.
-          [[ -z "$BASE_SHA" || "$MODE" != blocking ]] || args+=(--label-overrides-only)
+          # In blocking mode a contributor must not be able to clear the gate
+          # with a commit trailer or CHANGELOG line: only a label (triage
+          # access) or a trailer in the release tag or tagged commit counts.
+          [[ "$MODE" != blocking ]] || args+=(--trusted-overrides-only)
           [[ -z "$BASE_SHA" ]] || args+=(--base "$BASE_SHA")
           [[ -z "$TAG" ]] || args+=(--tag "$TAG")
           python3 -P -m scripts.plugin_release semver "${args[@]}"

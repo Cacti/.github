@@ -19,7 +19,7 @@ fail() {
 
 [[ "$(yq '.on | keys | join(",")' "$workflow")" = workflow_call ]] || fail 'triggers other than workflow_call'
 [[ "$(yq '.permissions | length' "$workflow")" = 0 ]] || fail 'workflow permissions are not {}'
-[[ "$(yq '.jobs.checks.permissions | to_entries | map(.key + "=" + .value) | join(",")' "$workflow")" = contents=read ]] || fail 'the checks job is not read-only'
+[[ "$(yq '.jobs.checks.permissions | to_entries | map(.key + "=" + .value) | sort | join(",")' "$workflow")" = contents=read,pull-requests=read ]] || fail 'the checks job is not read-only'
 [[ "$(yq '.jobs.report.permissions | to_entries | map(.key + "=" + .value) | sort | join(",")' "$workflow")" = contents=read,issues=write,pull-requests=write ]] || fail 'report job permissions are not contents read and issues and pull-requests write'
 [[ "$(yq '[.jobs.report.steps[] | select(.with.path == "plugin")] | length' "$workflow")" = 0 ]] || fail 'the write job checks out the plugin'
 [[ "$(yq '.jobs.report.steps[] | select(has("uses")) | .with.sparse-checkout' "$workflow")" = scripts ]] || fail 'the write job checks out more than the scripts'
@@ -31,7 +31,7 @@ while IFS= read -r uses; do
 	[[ "$uses" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+@[0-9a-f]{40}$ ]] || fail "action not pinned by SHA: $uses"
 done < <(yq '.jobs.*.steps[] | select(has("uses")) | .uses' "$workflow")
 [[ "$(yq '[.jobs.*.steps[] | select(has("uses")) | select(.with.persist-credentials != false)] | length' "$workflow")" = 0 ]] || fail 'a checkout keeps credentials'
-[[ "$(yq '[.jobs.*.steps[] | select(.env.GITHUB_TOKEN != null) | .name] | join(",")' "$workflow")" = 'Lint INFO, PHP floors, CHANGELOG and README,Report' ]] || fail 'the token reaches a step that does not use it'
+[[ "$(yq '[.jobs.*.steps[] | select(.env.GITHUB_TOKEN != null) | .name] | join(",")' "$workflow")" = 'Lint INFO, PHP floors, CHANGELOG and README,Check the version bump,Report' ]] || fail 'the token reaches a step that does not use it'
 [[ "$(yq '.on.workflow_call.inputs.mode.default' "$workflow")" = advisory ]] || fail 'the default mode is not advisory'
 [[ "$(yq '.on.workflow_call.inputs.workflow_ref | has("default")' "$workflow")" = false ]] || fail 'workflow_ref has a default'
 # shellcheck disable=SC2016
