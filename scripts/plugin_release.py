@@ -952,10 +952,10 @@ def release_tags(repo):
 
 
 def is_ancestor(repo, older, newer):
-    result = subprocess.run(
-        ["git", "merge-base", "--is-ancestor", older, newer], cwd=repo, capture_output=True, check=False
-    )
-    return result.returncode == 0
+    """True when older is an ancestor of (or equal to) newer."""
+    older_sha = git(repo, "rev-parse", "--verify", "-q", f"{older}^{{commit}}", check=False).strip()
+    base = git(repo, "merge-base", older, newer, check=False).strip()
+    return bool(older_sha) and base == older_sha
 
 
 def tag_for(tags, version):
