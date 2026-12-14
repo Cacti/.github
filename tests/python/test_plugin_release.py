@@ -338,9 +338,12 @@ class FloorTextTest(unittest.TestCase):
             self.assertEqual(pr.floor_statements(text), [], text)
 
     def test_guard_patterns(self):
-        self.assertEqual(pr.guard_floor("return ($version_id ?? PHP_VERSION_ID) >= 80100;"), ((8, 1), 1))
         self.assertEqual(
-            pr.guard_floor("if (version_compare(PHP_VERSION, '8.2', '<')) {\n\treturn false;\n}"), ((8, 2), 1)
+            pr.guard_floor("function plugin_x_check_config() {\n\treturn ($v ?? PHP_VERSION_ID) >= 80100;\n}"),
+            ((8, 1), 2),
+        )
+        self.assertEqual(
+            pr.guard_floor("if (version_compare(PHP_VERSION, '8.2', '<')) {\n\tdie('PHP 8.2');\n}"), ((8, 2), 1)
         )
         self.assertIsNone(pr.guard_floor("if (version_compare($config['cacti_version'], '1.2') < 0) {"))
 
@@ -528,11 +531,65 @@ class FloorTextTest(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(self.floor(text), (8, 2))
 
+    def test_review_false_positives_are_not_guards(self):
+        for label, text in {
+            "upgrade hook, never called by Cacti": (
+                "function plugin_x_upgrade() {\n\tif (PHP_VERSION_ID < 80100) {\n\t\treturn false;\n\t}\n}\n"
+                "function plugin_x_check_config() {\n\treturn true;\n}\n"
+            ),
+            "enable hook, never called by Cacti": (
+                "function plugin_x_enable() {\n\tif (PHP_VERSION_ID < 80100) {\n\t\treturn false;\n\t}\n}\n"
+            ),
+            "top-level return": "if (PHP_VERSION_ID < 80100) {\n\treturn false;\n}\n",
+            "top-level returned comparison": "return PHP_VERSION_ID >= 80100;\n",
+            "refusal only when an option is on": (
+                "function plugin_x_check_config() {\n\tif (read_config_option('x') == 'on') {\n"
+                "\t\tif (PHP_VERSION_ID < 80300) {\n\t\t\treturn false;\n\t\t}\n\t}\n\treturn true;\n}\n"
+            ),
+            "returned comparison under a condition": (
+                "function plugin_x_check_config() {\n\tif ($on) {\n\t\treturn PHP_VERSION_ID >= 80300;\n\t}\n"
+                "\treturn true;\n}\n"
+            ),
+            "throw caught in the hook": (
+                "function plugin_x_install() {\n\ttry {\n\t\tif (PHP_VERSION_ID < 80100) {\n"
+                "\t\t\tthrow new Exception('old');\n\t\t}\n\t} catch (Exception $e) {\n\t\tcacti_log('x');\n\t}\n}\n"
+            ),
+            "negated returned comparison": "function plugin_x_check_config() {\n\treturn !(PHP_VERSION_ID >= 80100);\n}\n",
+            "ternary on the comparison": (
+                "function plugin_x_check_config() {\n\treturn PHP_VERSION_ID >= 80100 ? false : true;\n}\n"
+            ),
+            "exit as a variable name": (
+                "function plugin_x_check_config() {\n\tif (PHP_VERSION_ID < 80100) {\n\t\t$exit = 1;\n\t}\n"
+                "\treturn true;\n}\n"
+            ),
+        }.items():
+            with self.subTest(label):
+                self.assertIsNone(pr.guard_floor(text))
+
+    def test_review_false_negatives_are_guards(self):
+        helper = "function x_php_supported() {\n\treturn PHP_VERSION_ID >= 80100;\n}\n"
+        for label, text in {
+            "helper after another operand": helper
+            + "function plugin_x_check_config() {\n\treturn x_db_ok() && x_php_supported();\n}\n",
+            "stored result returned": helper
+            + "function plugin_x_check_config() {\n\t$ok = x_php_supported();\n\treturn $ok;\n}\n",
+            "version_compare equal to -1": (
+                "function plugin_x_check_config() {\n\tif (version_compare(PHP_VERSION, '8.1.0') === -1) {\n"
+                "\t\treturn false;\n\t}\n}\n"
+            ),
+        }.items():
+            with self.subTest(label):
+                self.assertEqual(self.floor(text), (8, 1))
+
     def test_negated_and_major_guards_refuse(self):
         for text, version in (
-            ("if (!version_compare(PHP_VERSION, '8.1', '>=')) {\n\treturn false;\n}", (8, 1)),
+            ("if (!version_compare(PHP_VERSION, '8.1', '>=')) {\n\tthrow new Exception('PHP 8.1');\n}", (8, 1)),
             ("if (version_compare(PHP_VERSION, '8.1', '>=') === false) {\n\tdie('PHP 8.1');\n}", (8, 1)),
-            ("if (!(PHP_VERSION_ID >= 80100)) {\n\treturn false;\n}", (8, 1)),
+            ("function plugin_x_install() {\n\tif (!(PHP_VERSION_ID >= 80100)) {\n\t\treturn false;\n\t}\n}", (8, 1)),
+            (
+                "function plugin_x_check_config() {\n\tif (version_compare(PHP_VERSION, '8.1.0') == -1) {\n\t\treturn false;\n\t}\n}",
+                (8, 1),
+            ),
             ("if (PHP_MAJOR_VERSION < 8) {\n\texit(1);\n}", (8, 0)),
         ):
             with self.subTest(text=text):

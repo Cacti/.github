@@ -390,13 +390,16 @@ GUARD_PATTERNS = (
     (re.compile(r"\bPHP_MAJOR_VERSION\s*<\s*(\d+)\b"), BELOW),
     (re.compile(_VC + r"\s*,\s*['\"](?:<|lt)['\"]"), BELOW),
     (re.compile(_VC + r"\s*\)\s*<\s*0"), BELOW),
+    (re.compile(_VC + r"\s*\)\s*===?\s*-1"), BELOW),
     (re.compile(r"!\s*" + _VC + _GE), BELOW),
     (re.compile(_VC + _GE + r"\s*===?\s*false\b"), BELOW),
     (re.compile(r"PHP_VERSION_ID\s*\)?\s*>=\s*" + _VID), RETURNED),
     (re.compile(_VC + r"\s*,\s*['\"](?:>=|ge)['\"]"), RETURNED),
     (re.compile(_VC + r"\s*\)\s*>=\s*0"), RETURNED),
 )
-INSTALL_HOOK = re.compile(r"plugin_\w+?_(?:install|enable|upgrade|check_config|check_upgrade)")
+# Cacti calls plugin_NAME_install and plugin_NAME_check_config and nothing else
+# (lib/plugins.php): _enable, _upgrade and _check_upgrade are never called.
+INSTALL_HOOK = re.compile(r"plugin_\w+?_(?:install|check_config)")
 FUNCTION_DECL = re.compile(r"\bfunction\s+&?\s*([A-Za-z_]\w*)\s*\(")
 CLOSURE = re.compile(r"\bfunction\b\s*&?\s*(?:[A-Za-z_]\w*\s*)?\(")
 IF_OPEN = re.compile(r"\b(?:else)?if\s*\(")
@@ -545,7 +548,7 @@ def php_ifs(flat, first, last):
         else:
             end = statement_end(flat, i)
             block, after = flat[i : end + 1], end + 1
-        found.append({"cond": (m.end(), close_paren), "block": block, "after": flat[after:last]})
+        found.append({"start": m.start(), "cond": (m.end(), close_paren), "block": block, "after": flat[after:last]})
     return found
 
 
@@ -622,13 +625,22 @@ def passes_when_true(condition, name, variable=None):
     return re.sub(r"[\s()]", "", mark_calls(condition, name, variable)) == "@H"
 
 
-def block_refuses(block, hook):
+def at_top(body, offset):
+    """True when offset is not inside any braces of body."""
+    return body.count("{", 0, offset) == body.count("}", 0, offset)
+
+
+def block_refuses(block, hook, returns=True):
     """True when the block, at its own level, refuses: returns false, dies,
     exits or throws. A bare return (or null, or 0) refuses too, but only in a
     check_config hook that otherwise returns true, since Cacti reads that
     hook's result as true or false and an install hook's only as exactly false."""
     own = top_level(block)
-    if re.search(r"\breturn\s+false\s*;|\b(?:die|exit|throw)\b", own, re.I):
+    if re.search(r"(?<![\w$])(?:die|exit|throw)\b", own, re.I):
+        return True
+    if not returns:
+        return False
+    if re.search(r"\breturn\s+false\s*;", own, re.I):
         return True
     name, body = hook
     return (
@@ -644,7 +656,7 @@ def hook_refuses(hook, name):
     refuses; the same if with a block that returns true followed by a return
     false; or, in check_config, returning the helper's result."""
     hook_name, body = hook
-    ifs = php_ifs(body, 0, len(body))
+    ifs = [f for f in php_ifs(body, 0, len(body)) if at_top(body, f["start"])]
     for found in ifs:
         condition = body[found["cond"][0] : found["cond"][1]]
         if refuses_when_false(condition, name) and block_refuses(found["block"], hook):
@@ -669,11 +681,16 @@ def hook_refuses(hook, name):
             if refuses_when_false(condition, name, m.group(1)) and block_refuses(found["block"], hook):
                 return True
     if hook_name.endswith("_check_config"):
+        stored = re.findall(r"(\$\w+)\s*=\s*(?<![\w$>:])" + re.escape(name) + r"\s*\(", body)
         for m in re.finditer(r"\breturn\b", body):
-            expression = mark_calls(body[m.end() : statement_end(body, m.end())], name)
-            expression = re.sub(r"[\s()]", "", re.sub(r"\(\s*bool\s*\)", "", expression))
-            if re.fullmatch(r"@H(?:&&[^|]*)?", expression):
-                return True
+            if not at_top(body, m.start()):
+                continue
+            text = body[m.end() : statement_end(body, m.end())]
+            for variable in (None, *stored):
+                expression = mark_calls(text, name, variable)
+                expression = re.sub(r"[\s()]", "", re.sub(r"\(\s*bool\s*\)", "", expression))
+                if "||" not in expression and "@H" in expression.split("&&"):
+                    return True
     return False
 
 
@@ -701,32 +718,58 @@ class PhpSource:
         guard."""
         return any(hook_refuses(hook, name) for hook in self.hooks())
 
-    def enforced(self, offset, kind, end):
+    def enforced(self, offset, kind):
         """True when the version test at offset refuses an older PHP."""
         function = self.function_at(offset)
-        if kind == RETURNED:
-            if function is None:
-                return True
-            if re.fullmatch(r"plugin_\w+?_(?:install|check_config)", function[0]):
-                return True
-            return self.helper_refuses(function[0])
-        for found in php_ifs(self.flat, 0, len(self.flat)):
-            start, stop = found["cond"]
-            if not start <= offset < stop:
-                continue
-            condition = self.flat[start:stop]
-            first, last = next(
-                (s, e) for s, e in split_top(condition, "||") if s <= offset - start < e or e == len(condition)
-            )
-            if len(split_top(condition[first:last], "&&")) > 1:
+        if function is None:
+            # Top-level functions are bound before the file runs, so only
+            # stopping the script refuses; a top-level return does not.
+            if kind == RETURNED:
                 return False
-            if function is None:
-                return block_refuses(found["block"], ("", ""))
-            hook = (function[0], self.flat[function[2] + 1 : function[3]])
-            if INSTALL_HOOK.fullmatch(function[0]):
-                return block_refuses(found["block"], hook)
-            return block_refuses(found["block"], hook) and self.helper_refuses(function[0])
+            return any(
+                self.controls(found, offset, self.flat) and block_refuses(found["block"], ("", ""), returns=False)
+                for found in php_ifs(self.flat, 0, len(self.flat))
+            )
+        name = function[0]
+        body = self.flat[function[2] + 1 : function[3]]
+        local = offset - function[2] - 1
+        if not at_top(body, local):
+            return False
+        hook = INSTALL_HOOK.fullmatch(name)
+        if kind == RETURNED:
+            return bool(hook) or self.helper_refuses(name)
+        for found in php_ifs(body, 0, len(body)):
+            if self.controls(found, local, body):
+                if not at_top(body, found["start"]):
+                    return False
+                return block_refuses(found["block"], (name, body)) and (bool(hook) or self.helper_refuses(name))
         return False
+
+    @staticmethod
+    def controls(found, offset, text):
+        """True when the if's condition holds the version test at offset as
+        a whole alternative, not one half of an &&."""
+        start, stop = found["cond"]
+        if not start <= offset < stop:
+            return False
+        condition = text[start:stop]
+        first, last = next(
+            (a, b) for a, b in split_top(condition, "||") if a <= offset - start < b or b == len(condition)
+        )
+        return len(split_top(condition[first:last], "&&")) == 1
+
+
+def returned_comparison(flat, m):
+    """True when the ">=" test is the value a return statement hands back:
+    "return (...) >= N;", optionally behind "$v ??" and before "&&" or a
+    closing parenthesis, not negated, not in a ternary."""
+    line_start = flat.rfind("\n", 0, m.start()) + 1
+    before = flat[line_start : m.start()]
+    after = flat[m.end() : flat.find(";", m.end()) if ";" in flat[m.end() :] else len(flat)]
+    return bool(
+        re.fullmatch(r"\s*return\s*[(\s]*(?:\$\w+(?:\[[^\]]*\])*\s*\?\?\s*)?", before)
+        and re.fullmatch(r"[\s)]*(?:&&.*)?", after, re.S)
+    )
 
 
 def guard_floor(setup_text):
@@ -737,10 +780,9 @@ def guard_floor(setup_text):
         for m in pattern.finditer(source.code):
             if source.flat[m.start()].isspace() or source.flat[m.start()] != source.code[m.start()]:
                 continue
-            line_start = setup_text.rfind("\n", 0, m.start()) + 1
-            if kind == RETURNED and not re.match(r"\s*return\b", source.flat[line_start : m.start()]):
+            if kind == RETURNED and not returned_comparison(source.flat, m):
                 continue
-            if not source.enforced(m.start(), kind, m.end()):
+            if not source.enforced(m.start(), kind):
                 continue
             version = (int(m.group(1)), int(m.group(2)) if m.lastindex and m.lastindex >= 2 else 0)
             if best is None or vcmp(version, best[0]) > 0:

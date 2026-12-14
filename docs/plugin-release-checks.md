@@ -43,18 +43,21 @@ With `mode: blocking`, an error fails the check.
     - a "below" test (`PHP_VERSION_ID < 80200`,
       `version_compare(PHP_VERSION, '8.2', '<')`, a negated `>=` test or
       `PHP_MAJOR_VERSION < 8`) as the condition of an `if` whose own block
-      (not a nested one) returns false, dies, exits or throws, in an install,
-      enable, upgrade or check_config hook or in top-level code;
+      (not a nested one) returns false, dies, exits or throws, at the top
+      level of an install or check_config hook (Cacti calls no other hook);
+      in code outside any function only dying, exiting or throwing counts,
+      since functions are already defined by then;
     - `return PHP_VERSION_ID >= 80200;` (or the `version_compare()` form) in
       an install or check_config hook, or in a support helper such as
       `npc_php_supported()`;
-    - a helper counts only when an install, enable, upgrade or check_config
+    - a helper counts only when an install or check_config
       hook refuses on its result: `if (!helper()) {`, `if (!(helper())) {`,
       `helper() === false` or `== false`, `false === helper()`, or a stored
       `$ok = helper();` tested the same way, with a block that returns
       false, dies, exits or throws; `if (helper()) { return true; }` followed
       by `return false;`; or, in check_config only, `return helper();`
-      (Cacti reads that result as true or false; `return !helper();` is
+      (Cacti reads that result as true or false; `$ok = helper(); return $ok;` and
+      `return other() && helper();` work too; `return !helper();` is
       backwards and does not count). A bare `return;` refuses only in a
       check_config hook that also returns true.
     A helper that nothing calls, that is only called outside a hook, whose
