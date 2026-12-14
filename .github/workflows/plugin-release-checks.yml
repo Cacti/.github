@@ -141,7 +141,7 @@ jobs:
           args=(--plugin plugin --info "$PLUGIN_INFO" --out release-checks/semver.json --labels "${LABELS:-[]}")
           # In blocking mode a contributor must not be able to clear the gate
           # with a commit trailer or CHANGELOG line: only a label (triage
-          # access) or a trailer in the release tag or tagged commit counts.
+          # access) or a trailer in an annotated release tag's message counts.
           [[ "$MODE" != blocking ]] || args+=(--trusted-overrides-only)
           [[ -z "$BASE_SHA" ]] || args+=(--base "$BASE_SHA")
           [[ -z "$TAG" ]] || args+=(--tag "$TAG")

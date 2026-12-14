@@ -988,38 +988,25 @@ def merged_pull_request_labels(sha, token, repository):
 def overrides(repo, old, new, section_lines, labels, tag=None, trusted_only=False):
     """Return (applied, ignored) overrides.
 
-    A semver-override label needs triage access, and a release tag's message
-    and the tagged commit are written by whoever publishes the release. Any
-    contributor can write a commit trailer between the releases or a
-    CHANGELOG line, so with trusted_only (blocking mode) those are listed as
-    ignored instead of applied."""
+    Only a maintainer controls a semver-override label (it needs triage
+    access) and the message of an annotated release tag. A commit message,
+    including the tagged commit's, and a CHANGELOG line can come from any
+    contributor, and a lightweight tag has no message of its own, so with
+    trusted_only (blocking mode) those are listed as ignored instead of
+    applied."""
     trusted, authored = [], []
     for label in labels:
         if label.lower().startswith("semver-override"):
             trusted.append(f"pull request label {label!r}")
-    tagged_sha = None
-    if tag:
-        tagged_sha = (
-            git(repo, "rev-parse", "--verify", "-q", f"refs/tags/{tag}^{{commit}}", check=False).decode().strip()
-        )
-    if tagged_sha:
+    if tag and git(repo, "cat-file", "-t", f"refs/tags/{tag}", check=False).strip() == b"tag":
         message = git(repo, "for-each-ref", "--format=%(contents)", f"refs/tags/{tag}").decode(errors="replace")
-        commit = git(repo, "log", "-1", "--format=%B", tagged_sha).decode(errors="replace")
-        # A lightweight tag's contents are the commit message: count it once.
-        seen = set()
-        for source, text in ((f"tagged commit {tagged_sha[:7]}", commit), (f"tag {tag} message", message)):
-            for m in OVERRIDE_TRAILER.finditer(text):
-                value = m.group(1).strip()
-                if value not in seen:
-                    seen.add(value)
-                    trusted.append(f"{source}: Semver-Override: {value}")
+        for m in OVERRIDE_TRAILER.finditer(message):
+            trusted.append(f"annotated tag {tag}: Semver-Override: {m.group(1).strip()}")
     log = git(
         repo, "log", "--format=%H%x1f%(trailers:key=Semver-Override,valueonly,separator=%x1e)%x1d", f"{old}..{new}"
     ).decode(errors="replace")
     for record in log.split("\x1d"):
         sha, _, values = record.strip().partition("\x1f")
-        if sha and sha == tagged_sha:
-            continue
         for value in filter(None, (v.strip() for v in values.split("\x1e"))):
             authored.append(f"commit {sha[:7]} trailer Semver-Override: {value}")
     for line, text in section_lines:
@@ -1043,16 +1030,21 @@ def semver(repo, info_path, head="HEAD", tag=None, base=None, labels=(), trusted
             return [], {"skipped": f"INFO version {vstr(new)} is unchanged"}
 
     # The baseline is the newest tag below the new version on any branch,
-    # so a tag cut elsewhere is not skipped. A higher tag is allowed only on
-    # a higher release line: 1.0.1 after 2.0 is a maintenance release, 1.0.1
-    # after 1.0.2 is not.
+    # so a tag cut elsewhere is not skipped. A higher tag fails the check
+    # when this commit descends from it (a downgrade) or when it is on the
+    # same or a lower release line. A maintenance branch does not descend
+    # from the newer release, so 1.0.1 after 2.0 passes there.
     tags = release_tags(repo)
     if tag:
         tags = {v: t for v, t in tags.items() if t != tag}
     found = []
     released = sorted(tags, key=vkey)
     same = tag_for(tags, new)
-    higher = [v for v in released if vcmp(v, new) > 0 and vkey(v)[:2] <= vkey(new)[:2]]
+    higher = [
+        v
+        for v in released
+        if vcmp(v, new) > 0 and (vkey(v)[:2] <= vkey(new)[:2] or is_ancestor(repo, f"refs/tags/{tags[v]}", head))
+    ]
     if same or higher:
         found.append(
             finding(
@@ -1066,6 +1058,17 @@ def semver(repo, info_path, head="HEAD", tag=None, base=None, labels=(), trusted
         )
     older = [v for v in released if vcmp(v, new) < 0]
     if not older:
+        if released and not (same or higher):
+            found.append(
+                finding(
+                    "version",
+                    ERROR,
+                    f"Version {vstr(new)} is lower than every release tag ({tags[released[0]]} is the lowest), "
+                    "so there is no previous release to compare with",
+                    info_path,
+                    facts["keys"]["version"][1],
+                )
+            )
         return found, {"new": vstr(new), "previous": None}
     prev = older[-1]
     prev_tag = tags[prev]
@@ -1539,7 +1542,7 @@ def main(argv=None):
             p.add_argument(
                 "--trusted-overrides-only",
                 action="store_true",
-                help="accept only a semver-override label or a trailer in the release tag or tagged commit",
+                help="accept only a semver-override label or a trailer in an annotated release tag",
             )
         if name == "matrix":
             p.add_argument("--fallback-php", default="8.2")

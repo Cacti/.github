@@ -440,23 +440,25 @@ class SemverTest(RepoCase):
         self.assertTrue(errors(found))
         self.assertIn("contributor says so", summary["override_ignored"][0])
 
-    def test_blocking_release_accepts_the_tag_and_tagged_commit(self):
-        for how in ("annotated", "commit"):
-            with self.subTest(how=how):
-                self.setUp()
-                self.commit("breaking/base", tag="v2.1")
-                if how == "commit":
-                    self.commit("breaking/bad", trailer="Semver-Override: maintainer accepts")
-                    run_git(self.tmp, "tag", "v2.2")
-                else:
-                    self.commit("breaking/bad")
-                    run_git(self.tmp, "tag", "-a", "v2.2", "-m", "2.2\n\nSemver-Override: maintainer accepts")
-                found, summary = pr.semver(str(self.tmp), "INFO", tag="v2.2", trusted_only=True)
-                self.assertEqual(errors(found), [])
-                self.assertIn("maintainer accepts", summary["override"][0])
-                warned = [f for f in found if f["severity"] == pr.WARNING]
-                self.assertEqual(len(warned), 1)
-                self.assertIn("Semver gate overridden by", warned[0]["message"])
+    def test_blocking_release_accepts_only_an_annotated_tag(self):
+        self.commit("breaking/base", tag="v2.1")
+        self.commit("breaking/bad")
+        run_git(self.tmp, "tag", "-a", "v2.2", "-m", "2.2\n\nSemver-Override: maintainer accepts")
+        found, summary = pr.semver(str(self.tmp), "INFO", tag="v2.2", trusted_only=True)
+        self.assertEqual(errors(found), [])
+        self.assertEqual(summary["override"], ["annotated tag v2.2: Semver-Override: maintainer accepts"])
+        warned = [f for f in found if f["severity"] == pr.WARNING]
+        self.assertEqual(len(warned), 1)
+        self.assertIn("Semver gate overridden by annotated tag v2.2", warned[0]["message"])
+
+    def test_blocking_release_ignores_the_tagged_commit_and_lightweight_tags(self):
+        self.commit("breaking/base", tag="v2.1")
+        self.commit("breaking/bad", trailer="Semver-Override: author of the tagged commit")
+        run_git(self.tmp, "tag", "v2.2")
+        found, summary = pr.semver(str(self.tmp), "INFO", tag="v2.2", trusted_only=True)
+        self.assertTrue(errors(found))
+        self.assertNotIn("override", summary)
+        self.assertIn("author of the tagged commit", summary["override_ignored"][0])
 
     def test_release_reads_the_merged_pull_request_labels(self):
         pulls = [
@@ -488,6 +490,28 @@ class SemverTest(RepoCase):
         run_git(self.tmp, "checkout", "-q", "main")
         self.set_version("2.1.1", "2.1.1")
         self.assertIn("lower than the released v2.1.2", messages(errors(pr.semver(str(self.tmp), "INFO")[0])))
+
+    def test_downgrade_below_every_tag_fails(self):
+        self.commit("breaking/base", tag="v2.1")
+        self.set_version("1.0", "1.0")
+        found, summary = pr.semver(str(self.tmp), "INFO")
+        self.assertIn("lower than the released v2.1", messages(errors(found)))
+        self.assertIsNone(summary["previous"])
+
+    def test_version_below_every_tag_on_another_branch_fails(self):
+        self.commit("breaking/base", tag="v2.1")
+        run_git(self.tmp, "checkout", "-q", "--orphan", "unrelated")
+        self.commit("breaking/base", message="an unrelated history")
+        self.set_version("1.0", "1.0 on an unrelated history")
+        self.assertIn("lower than every release tag", messages(errors(pr.semver(str(self.tmp), "INFO")[0])))
+
+    def test_lower_unused_line_on_main_fails(self):
+        self.commit("breaking/base", tag="v2.1")
+        self.set_version("2.2", "2.2")
+        run_git(self.tmp, "tag", "v2.2")
+        self.set_version("1.5", "1.5 after 2.2 on main")
+        found, _ = pr.semver(str(self.tmp), "INFO")
+        self.assertIn("lower than the released v2.2", messages(errors(found)))
 
     def test_three_zero_zero_matches_tag_three_zero(self):
         self.commit("breaking/good", tag="v3.0")

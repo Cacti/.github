@@ -69,9 +69,10 @@ release or tag event.
   phrase such as "the 3.0 development branch" must match the version.
 - On a release or tag, the tag must name the `INFO` version (`v5.0.1` or `5.0.1`).
 - The version must not already be tagged (`v3.0` and `3.0.0` are the same
-  version), and no release tag on the same or a lower release line may be
-  higher: a maintenance release such as 1.0.1 after 2.0 is allowed, 1.0.1
-  after 1.0.2 is not. Skipping a version (1.1.4 to 4.0) is
+  version). A higher release tag fails the check when the new commit descends
+  from it, or when it is on the same or a lower release line; a maintenance
+  branch cut from 1.0 may release 1.0.1 after 2.0, but 1.0.1 after 1.0.2
+  fails. A version below every release tag also fails. Skipping a version (1.1.4 to 4.0) is
   a warning.
 
 ### Semver gate (version changes and releases)
@@ -128,10 +129,11 @@ contributor can write a commit trailer or a CHANGELOG line:
 - on a pull request, the `semver-override` label (it needs triage access);
 - on a release or tag push, the label of the merged pull request that
   brought in the tagged commit (read through the API), or a
-  `Semver-Override: <reason>` trailer in the annotated tag message or in the
-  tagged commit itself.
+  `Semver-Override: <reason>` trailer in the message of an annotated tag
+  (`git tag -a`).
 
-Other overrides are listed as not applied. In `advisory` mode all of them
+Commit trailers, including the tagged commit's, CHANGELOG lines and
+lightweight tags are listed as not applied. In `advisory` mode all of them
 apply.
 
 ### Published releases
