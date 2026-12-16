@@ -372,6 +372,23 @@ jobs:
           # patch-coverage.php diffs against the pull request base.
           fetch-depth: 0
 
+      # The recorded base SHA stays behind when the base branch moves, and the
+      # merge commit then also holds changes of other pull requests. The first
+      # parent of that commit is the base it was made from. Sets BASE_REF for the
+      # steps below; it is empty for other events.
+      - name: Resolve the pull request base
+        working-directory: cacti/plugins/${{ inputs.plugin_dir }}
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          base=$PR_BASE_SHA
+          if [[ "$EVENT_NAME" == pull_request ]] && git rev-parse --verify --quiet 'HEAD^2' >/dev/null; then
+            base=$(git rev-parse 'HEAD^1')
+          fi
+          echo "BASE_REF=$base" >> "$GITHUB_ENV"
+
       - name: Checkout the required plugins
         if: inputs.required_plugins != ''
         env:
@@ -469,7 +486,6 @@ jobs:
         working-directory: cacti/plugins/${{ inputs.plugin_dir }}
         env:
           PRE_INSTALL_COMMANDS: ${{ inputs.pre_install_commands }}
-          BASE_REF: ${{ github.event.pull_request.base.sha }}
         run: |
           set -euo pipefail
           git config --global --add safe.directory "$PWD"
@@ -484,7 +500,6 @@ jobs:
         working-directory: cacti/plugins/${{ inputs.plugin_dir }}
         env:
           POST_INSTALL_COMMANDS: ${{ inputs.post_install_commands }}
-          BASE_REF: ${{ github.event.pull_request.base.sha }}
         run: |
           set -euo pipefail
           git config --global --add safe.directory "$PWD"
@@ -495,7 +510,6 @@ jobs:
         working-directory: cacti/plugins/${{ inputs.plugin_dir }}
         env:
           PLUGIN_CHECKS: ${{ inputs.plugin_checks }}
-          BASE_REF: ${{ github.event.pull_request.base.sha }}
         run: |
           set -euo pipefail
           git config --global --add safe.directory "$PWD"
@@ -567,7 +581,6 @@ jobs:
         working-directory: cacti
         env:
           TEST_COMMAND: ${{ inputs.test_command }}
-          BASE_REF: ${{ github.event.pull_request.base.sha }}
         run: |
           set -euo pipefail
           mkdir -p "$(dirname "$CACTI_COVERAGE_CLOVER")"
@@ -629,7 +642,6 @@ jobs:
         if: github.event_name == 'pull_request'
         working-directory: cacti/plugins/${{ inputs.plugin_dir }}
         env:
-          BASE_REF: ${{ github.event.pull_request.base.sha }}
           COVERAGE_THRESHOLD: ${{ inputs.coverage_threshold }}
           EXTRA_COVERAGE: ${{ inputs.extra_coverage }}
         run: |
