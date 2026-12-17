@@ -139,6 +139,23 @@ on:
         type: string
         required: false
         default: ''
+      dotfile_check:
+        description: 'Fail when a tracked file matches the plugin''s own ignore rules, or when a top-level tests/ or .github/ directory is not export-ignore; needs workflow_ref'
+        type: boolean
+        required: false
+        default: false
+      dotfile_check_allow:
+        description: 'With dotfile_check, newline-separated tracked files that may match an ignore rule: paths, directories ending in /, or globs'
+        type: string
+        required: false
+        default: ''
+      # Only the dotfile check loads a script from this repository, so the
+      # input is optional; the check rejects a missing or non-SHA value.
+      workflow_ref:
+        description: 'With dotfile_check, the full Cacti/.github commit SHA to load scripts/check_dotfiles.py from; use the commit of the uses: reference'
+        type: string
+        required: false
+        default: ''
 
 permissions:
   contents: read
@@ -823,3 +840,47 @@ jobs:
             echo "Unable to search the Cacti log"
             exit 1
           fi
+
+  # Opt-in and independent of the PHP matrix: it reads the plugin's git
+  # metadata only, so it runs once and installs nothing.
+  dotfile-check:
+    name: Git dotfiles
+    if: inputs.dotfile_check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+
+    env:
+      # The script runs as the "scripts" package of the shared checkout; -P
+      # keeps the working directory off the import path.
+      PYTHONPATH: ${{ github.workspace }}/shared
+
+    steps:
+      - name: Validate inputs
+        env:
+          WORKFLOW_REF: ${{ inputs.workflow_ref }}
+        run: |
+          set -euo pipefail
+          [[ "$WORKFLOW_REF" =~ ^[0-9a-f]{40}$ ]] || { echo "workflow_ref must be a full commit SHA when dotfile_check is set"; exit 1; }
+
+      - name: Checkout the plugin
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          path: plugin
+
+      - name: Checkout the shared scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: Cacti/.github
+          ref: ${{ inputs.workflow_ref }}
+          persist-credentials: false
+          path: shared
+          sparse-checkout: |
+            scripts
+
+      # The plugin is read, never executed: the script only runs git ls-files,
+      # check-ignore, ls-tree and archive on it.
+      - name: Check the plugin's .gitignore and .gitattributes
+        env:
+          DOTFILE_CHECK_ALLOW: ${{ inputs.dotfile_check_allow }}
+        run: python3 -P -m scripts.check_dotfiles --allow="$DOTFILE_CHECK_ALLOW" plugin

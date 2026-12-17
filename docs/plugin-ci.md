@@ -3,7 +3,8 @@
 `.github/workflows/plugin-ci.yml` installs Cacti and a plugin on a GitHub-hosted
 Ubuntu runner with a MariaDB service, runs the plugin's tests and one Cacti
 poller cycle, and checks the Cacti log. It has two jobs, each with one
-entry per PHP version in `php_versions`.
+entry per PHP version in `php_versions`, and an opt-in
+[dotfile check](#dotfile-check).
 
 `fast-checks` ("Fast checks PHP <version>") needs no database or installed
 Cacti, so it finishes in about a minute:
@@ -88,6 +89,38 @@ PHP setup, the database and the Cacti install use the composite actions in
 | `extra_php_extensions` | string | `''` | Comma-separated extensions added to `intl, mysql, gd, ldap, gmp, xml, curl, json, mbstring, snmp`. |
 | `extra_apt_packages` | string | `''` | Space-separated Ubuntu packages added to the base set. |
 | `required_plugins` | string | `''` | Space-separated `name@ref` list, where `ref` is a branch, tag or full commit SHA. Each `Cacti/plugin_<name>` is checked out at `ref` and installed before the plugin; it gets no Composer install of its own. |
+| `dotfile_check` | boolean | `false` | Run the `dotfile-check` job; see [Dotfile check](#dotfile-check). Needs `workflow_ref`. |
+| `dotfile_check_allow` | string | `''` | With `dotfile_check`, newline-separated tracked files that may match an ignore rule: a path, a directory ending in `/`, or a glob in which `*` also matches `/`. `#` starts a comment. |
+| `workflow_ref` | string | `''` | With `dotfile_check`, the full 40-character `Cacti/.github` commit SHA to load `scripts/check_dotfiles.py` from; use the commit of the `uses:` reference. |
+
+## Dotfile check
+
+With `dotfile_check: true`, a third job, `dotfile-check` ("Git dotfiles"),
+runs once, beside the PHP matrix. It installs nothing and only reads the
+plugin's git metadata with `scripts/check_dotfiles.py` from `workflow_ref`.
+It fails when:
+
+- a tracked file matches the plugin's own ignore rules
+  (`git ls-files -ci --exclude-standard`, without the runner's global excludes
+  file). Fix the rule, add a `!` negation for a placeholder such as
+  `cache/index.php`, or list a file that is tracked on purpose in
+  `dotfile_check_allow`;
+- a top-level `tests/` or `.github/` directory ships in `git archive`, which
+  builds release tarballs. Add `/tests/ export-ignore` and
+  `/.github/ export-ignore` to `.gitattributes`.
+
+An allow entry that matches nothing is reported as a note and does not fail
+the job. The check is off by default, so existing callers are unchanged:
+
+```yaml
+    with:
+      plugin_dir: apcupsd
+      tools_ref: <cacti-sha>
+      dotfile_check: true
+      workflow_ref: <commit-sha>   # the same commit as the uses: line
+      dotfile_check_allow: |
+        vendor/lib/runtime.php     # shipped vendored library
+```
 
 ## Unmeasured files
 
@@ -188,5 +221,8 @@ that the shared tooling is checked out at `tools_ref`, and runs the
 `core_dev_tools`, `poller_wait_seconds`, `log_exclude_pattern` and
 `extra_coverage` and `coverage_driver`. It also checks the split into
 `fast-checks` and `plugin-tests`, the `coverage_driver` that `auto` picks,
-and the server workers. The Workflow
-Checks workflow runs it with actionlint and zizmor on every pull request.
+and the server workers. `tests/dotfile-check.sh` checks that the
+`dotfile-check` job is off by default and loads its script at `workflow_ref`,
+and runs `tests/python/test_check_dotfiles.py` against temporary repositories.
+The Workflow Checks workflow runs both with actionlint and zizmor on every pull
+request.
