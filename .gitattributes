@@ -1,0 +1,6 @@
+# Store every text file with LF line endings; the shell scripts under tests/
+# and the run: blocks they extract fail with CRLF.
+* text=auto eol=lf
+
+# No export-ignore: callers fetch actions/ and scripts/ from this repository
+# at a pinned commit, and GitHub serves actions as an archive of that commit.
