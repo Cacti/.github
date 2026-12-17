@@ -142,17 +142,15 @@ class CheckDotfilesTest(unittest.TestCase):
         self.assertEqual(status, 1)
         self.assertEqual(out.count("tracked but ignored:"), 3)
 
-    def test_allow_file_skips_comments_blank_lines_and_carriage_returns(self):
+    def test_allow_value_skips_comments_blank_lines_and_carriage_returns(self):
         self.commit(
             {".gitattributes": CLEAN_ATTRIBUTES, ".gitignore": "*.mo\n", "a.mo": "m", "b.mo": "m"},
             force=("a.mo", "b.mo"),
         )
-        allow = Path(self.tmp.name) / "allow.txt"
-        allow.write_bytes(b"# tracked catalogs\r\n\r\na.mo   # first\r\n  b.mo\r\n")
-        status, out, err = self.run_main("--allow-file", str(allow))
+        status, out, err = self.run_main("--allow", "# tracked catalogs\r\n\r\na.mo   # first\r\n  b.mo\r\n")
         self.assertEqual(status, 0, out + err)
 
-    def test_multiline_allow_value_is_split_like_the_file(self):
+    def test_multiline_allow_value_is_split_into_entries(self):
         # The workflow passes its newline-separated input this way.
         self.commit(
             {".gitattributes": CLEAN_ATTRIBUTES, ".gitignore": "*.mo\n", "a.mo": "m", "b.mo": "m"},
@@ -239,12 +237,6 @@ class CheckDotfilesTest(unittest.TestCase):
         self.write(".gitattributes", "/tests/ export-ignore\n")
         self.assertEqual(self.run_main()[0], 1)
 
-    def test_rev_selects_the_commit(self):
-        self.commit({".gitattributes": "* text=auto\n", "tests/a.php": "<?php\n"})
-        self.commit({".gitattributes": "/tests/ export-ignore\n"})
-        self.assertEqual(self.run_main()[0], 0)
-        self.assertEqual(self.run_main("--rev", "HEAD~1")[0], 1)
-
     def test_git_errors_exit_2(self):
         not_a_repo = Path(self.tmp.name) / "empty"
         not_a_repo.mkdir()
@@ -253,16 +245,11 @@ class CheckDotfilesTest(unittest.TestCase):
         self.assertEqual(status, 2)
         self.assertIn("git ls-files", err.getvalue())
 
-    def test_unknown_rev_and_option_like_rev_exit_2(self):
-        self.commit({"setup.php": "<?php\n"})
-        self.assertEqual(self.run_main("--rev", "nope")[0], 2)
-        self.assertEqual(self.run_main("--rev=--output=/tmp/x")[0], 2)
-
-    def test_missing_allow_file_exits_2(self):
-        self.commit({"setup.php": "<?php\n"})
-        status, _, err = self.run_main("--allow-file", str(Path(self.tmp.name) / "missing.txt"))
+    def test_a_missing_repository_exits_2(self):
+        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()) as err:
+            status = check_dotfiles.main([str(Path(self.tmp.name) / "missing")])
         self.assertEqual(status, 2)
-        self.assertIn("cannot read the allow file", err)
+        self.assertIn("not a directory", err.getvalue())
 
 
 if __name__ == "__main__":
