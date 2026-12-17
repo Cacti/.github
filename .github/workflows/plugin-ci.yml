@@ -107,11 +107,13 @@ on:
         type: boolean
         required: false
         default: true
+      # Cacti logs a PHP error in a plugin file as "PHP WARNING in  Plugin 'x': ...",
+      # which has no colon after the level, so it needs its own alternative.
       log_error_pattern:
         description: 'Extended regular expression that fails the job when it matches cacti.log lines written after Cacti was installed'
         type: string
         required: false
-        default: 'FATAL:|ERROR:|WARNING:'
+        default: 'FATAL:|ERROR:|WARNING:|PHP [A-Z_]*(ERROR|WARNING|PARSE) in +Plugin |DISABLING PLUGIN'
       log_exclude_pattern:
         description: 'Extended regular expression for lines that log_error_pattern matches but that are expected; empty excludes nothing'
         type: string
