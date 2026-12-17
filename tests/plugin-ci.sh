@@ -22,6 +22,44 @@ fail() {
 # shellcheck disable=SC2016
 [ "$(yq '.jobs.plugin-tests.steps[] | select(.with.path == "ci-tools") | .with.ref' "$workflow")" = '${{ inputs.tools_ref }}' ] || fail 'ci-tools is not checked out at tools_ref'
 
+# BASE_REF is the base that the checked out merge commit was made from, and
+# only one step reads the base SHA that the event recorded.
+# shellcheck disable=SC2016
+readers=$(yq '[.jobs.plugin-tests.steps[] | select((.env // {}) | to_entries | map(.value) | contains(["${{ github.event.pull_request.base.sha }}"])) | .name] | join(",")' "$workflow")
+[ "$readers" = 'Resolve the pull request base' ] || fail "steps reading the recorded base SHA: $readers"
+
+base_script=$(yq '.jobs.plugin-tests.steps[] | select(.name == "Resolve the pull request base") | .run' "$workflow")
+[ -n "$base_script" ] || { echo 'FAIL: no Resolve the pull request base step'; exit 1; }
+repository=$(mktemp -d)
+trap 'rm -rf "$repository"' EXIT
+
+in_repository() {
+	git -C "$repository" -c user.name=Fixture -c user.email=fixture@example.invalid -c commit.gpgsign=false "$@"
+}
+
+in_repository init --quiet --initial-branch=develop
+in_repository commit --quiet --allow-empty -m recorded
+recorded=$(in_repository rev-parse HEAD)
+in_repository checkout --quiet -b feature
+in_repository commit --quiet --allow-empty -m change
+in_repository checkout --quiet develop
+in_repository commit --quiet --allow-empty -m 'another pull request'
+moved=$(in_repository rev-parse HEAD)
+in_repository merge --quiet --no-ff -m merge feature
+
+# Prints the BASE_REF line for an event name and a recorded base SHA.
+resolve_base() {
+	: > "$repository/env"
+	(cd "$repository" && env -i PATH="$PATH" EVENT_NAME="$1" PR_BASE_SHA="$2" GITHUB_ENV="$repository/env" bash -c "$base_script")
+	cat "$repository/env"
+}
+
+[ "$(resolve_base pull_request "$recorded")" = "BASE_REF=$moved" ] || fail 'the base is not the first parent of the merge commit'
+[ "$(resolve_base pull_request_target "$recorded")" = "BASE_REF=$recorded" ] || fail 'pull_request_target does not use the recorded base'
+[ "$(resolve_base push '')" = 'BASE_REF=' ] || fail 'BASE_REF is set without a pull request'
+in_repository checkout --quiet feature
+[ "$(resolve_base pull_request "$recorded")" = "BASE_REF=$recorded" ] || fail 'a checkout of the head does not use the recorded base'
+
 script=$(yq '.jobs.plugin-tests.steps[] | select(.name == "Validate inputs") | .run' "$workflow")
 [ -n "$script" ] || { echo 'FAIL: no Validate inputs step'; exit 1; }
 
