@@ -22,11 +22,11 @@ Two checks, both read-only:
    tarballs, so it needs `export-ignore` in .gitattributes. The check reads
    the archive itself, so every way of writing the attribute counts.
 
-Usage: check_dotfiles.py [--allow ENTRY]... [--allow-file FILE] [--rev REV] [REPO]
+Usage: check_dotfiles.py [--allow ENTRY]... [REPO]
 
 An allow entry is a path, a directory ending in "/", or a glob in which "*"
-also matches "/". An allow file holds one entry per line; blank lines and
-text after "#" are ignored.
+also matches "/". One --allow value may hold several entries, one per line;
+blank lines and text after "#" are ignored. The archive is built from HEAD.
 
 Exits 0 when both checks pass, 1 when either finds a problem and 2 when git
 fails or the arguments are wrong.
@@ -51,10 +51,10 @@ class GitError(Exception):
 
 def git(repo: Path, *args: str, stdin: bytes | None = None, ok: tuple[int, ...] = (0,)) -> bytes:
     # Only the repository's own rules count, not the caller's global ignore
-    # or attributes file.
-    command = ["git", "-C", str(repo), "-c", f"core.excludesFile={os.devnull}"]
-    command += ["-c", f"core.attributesFile={os.devnull}", *args]
-    result = subprocess.run(command, input=stdin, capture_output=True)
+    # or attributes file. The repository is the working directory rather than
+    # an argument, so no caller-supplied value reaches git's command line.
+    command = ["git", "-c", f"core.excludesFile={os.devnull}", "-c", f"core.attributesFile={os.devnull}", *args]
+    result = subprocess.run(command, input=stdin, capture_output=True, cwd=repo)
     if result.returncode not in ok:
         raise GitError(f"git {args[0]}: {result.stderr.decode(errors='replace').strip()}")
     return result.stdout
@@ -102,15 +102,15 @@ def tracked_ignored(repo: Path) -> list[tuple[str, str]]:
     return [(path, rules.get(path, "?")) for path in paths]
 
 
-def shipped_dirs(repo: Path, rev: str) -> list[str]:
-    """Return the development directories that `git archive rev` includes."""
-    present = set(split_z(git(repo, "ls-tree", "-z", "-d", "--name-only", rev, "--")))
+def shipped_dirs(repo: Path) -> list[str]:
+    """Return the development directories that `git archive HEAD` includes."""
+    present = set(split_z(git(repo, "ls-tree", "-z", "-d", "--name-only", "HEAD", "--")))
     wanted = [name for name in EXPORT_IGNORED_DIRS if name in present]
     if not wanted:
         return []
     found: set[str] = set()
     # A plugin's archive is small enough to read into memory.
-    data = git(repo, "archive", "--format=tar", rev, "--")
+    data = git(repo, "archive", "--format=tar", "HEAD", "--")
     with tarfile.open(fileobj=io.BytesIO(data), mode="r:") as archive:
         # git archive leaves out empty trees, so any entry means files ship.
         for member in archive:
@@ -130,30 +130,16 @@ def main(argv=None) -> int:
         metavar="ENTRY",
         help="tracked file that may match an ignore rule: a path, a directory ending in /, or a glob",
     )
-    parser.add_argument("--allow-file", metavar="FILE", help="file with one allow entry per line; # starts a comment")
-    parser.add_argument(
-        "--rev",
-        default="HEAD",
-        help="commit whose archive is checked (default: HEAD); the ignore check always reads the index",
-    )
     args = parser.parse_args(argv)
 
     allow = [entry for value in args.allow for entry in parse_allow(value)]
-    if args.allow_file:
-        try:
-            allow += parse_allow(Path(args.allow_file).read_text(encoding="utf-8"))
-        except OSError as exc:
-            print(f"cannot read the allow file: {exc}", file=sys.stderr)
-            return 2
-
-    if args.rev.startswith("-"):
-        print("--rev must name a commit", file=sys.stderr)
-        return 2
-
     repo = Path(args.repo)
+    if not repo.is_dir():
+        print(f"not a directory: {shown(str(repo))}", file=sys.stderr)
+        return 2
     try:
         ignored = tracked_ignored(repo)
-        shipped = shipped_dirs(repo, args.rev)
+        shipped = shipped_dirs(repo)
     except GitError as exc:
         print(exc, file=sys.stderr)
         return 2
