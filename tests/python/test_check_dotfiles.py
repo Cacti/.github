@@ -8,6 +8,7 @@
 # +-------------------------------------------------------------------------+
 """Tests for scripts/check_dotfiles.py, against real repositories in a temporary directory."""
 
+import errno
 import io
 import os
 import subprocess
@@ -182,7 +183,12 @@ class CheckDotfilesTest(unittest.TestCase):
     def test_prints_a_name_that_is_not_utf8(self):
         self.commit({".gitattributes": CLEAN_ATTRIBUTES, ".gitignore": "*.log\n"})
         name = b"bad\xff.log"
-        (self.repo / os.fsdecode(name)).write_bytes(b"l")
+        try:
+            (self.repo / os.fsdecode(name)).write_bytes(b"l")
+        except OSError as error:
+            if error.errno != errno.EILSEQ:
+                raise
+            self.skipTest("Filesystem rejects non-UTF-8 names")
         self.git("add", "-f", "--", os.fsdecode(name))
         self.git("commit", "-q", "-m", "binary name")
         status, out, _ = self.run_main()
