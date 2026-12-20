@@ -137,6 +137,29 @@ reject 'extra_coverage entries must be' EXTRA_COVERAGE='/tmp/clover.xml'
 reject 'extra_coverage entries must be' EXTRA_COVERAGE='../clover.xml'
 reject 'extra_coverage entries must be' EXTRA_COVERAGE='a.xml; id'
 
+# The default log_error_pattern against lines as Cacti's error handler and
+# cacti_log() write them.
+log_pattern=$(yq '.on.workflow_call.inputs.log_error_pattern.default' "$workflow")
+while IFS= read -r line; do
+	grep -qE -- "$log_pattern" <<< "$line" || fail "log_error_pattern misses: $line"
+done <<'LINES'
+2026-12-16 10:00:00 - ERROR PHP ERROR in  Plugin 'demo': Uncaught Error: x in file: /a.php  on line: 3
+2026-12-16 10:00:00 - ERROR PHP PARSE in  Plugin 'demo': syntax error in file: /a.php  on line: 3
+2026-12-16 10:00:00 - ERROR PHP WARNING in  Plugin 'demo': Undefined variable $x in file: /a.php  on line: 3
+2026-12-16 10:00:00 - ERROR PHP USER_WARNING in  Plugin 'demo': x in file: /a.php  on line: 3
+2026-12-16 10:00:00 - ERROR PHP WARNING: Undefined variable $x in file: /a.php  on line: 3
+2026-12-16 10:00:00 - CMDPHP ERRORS DETECTED - DISABLING PLUGIN 'demo'
+2026-12-16 10:00:00 - DBCALL ERROR: SQL Exec Failed
+LINES
+while IFS= read -r line; do
+	! grep -qE -- "$log_pattern" <<< "$line" || fail "log_error_pattern matches: $line"
+done <<'LINES'
+2026-12-16 10:00:00 - ERROR PHP DEPRECATED in  Plugin 'demo': x is deprecated in file: /a.php  on line: 3
+2026-12-16 10:00:00 - ERROR PHP NOTICE in  Plugin 'demo': x in file: /a.php  on line: 3
+2026-12-16 10:00:00 - SYSTEM STATS: Time:1.5 Method:cmd.php Processes:1
+2026-12-16 10:00:00 - PLUGIN Plugin 'demo' reported no warnings
+LINES
+
 # The "Read the unmeasured file list" step merges the coverage_unmeasured input
 # with .github/coverage-unmeasured.txt into $RUNNER_TEMP/coverage-unmeasured.list.
 unmeasured_script=$(yq '.jobs.plugin-tests.steps[] | select(.name == "Read the unmeasured file list") | .run' "$workflow")
