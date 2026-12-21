@@ -28,7 +28,7 @@ shopt -s nullglob
 files=("$root"/.github/workflows/*.yml "$root"/actions/*/action.yml)
 # GitHub matches owner and repository names case-insensitively.
 pins=$(grep -hoiE 'cacti/\.github/actions/[^@[:space:]]+@[^[:space:]]+' "${files[@]}" | sort -u || true)
-if [ -z "$pins" ]; then
+if [[ -z "$pins" ]]; then
 	echo 'no internal action pins'
 	exit 0
 fi
@@ -38,11 +38,11 @@ while IFS= read -r pin; do
 	[[ "$pin" == Cacti/.github/actions/* ]] || fail "not spelled Cacti/.github: $pin"
 	name=${pin#*/.github/actions/}
 	name=${name%@*}
-	[ -f "$root/actions/$name/action.yml" ] || fail "no such action: actions/$name"
+	[[ -f "$root/actions/$name/action.yml" ]] || fail "no such action: actions/$name"
 done <<< "$pins"
 
 shas=$(while IFS= read -r pin; do echo "${pin##*@}"; done <<< "$pins" | sort -u)
-[ "$(wc -l <<< "$shas")" -eq 1 ] || fail "the internal action pins use different commits: $(tr '\n' ' ' <<< "$shas")"
+[[ "$(wc -l <<< "$shas")" -eq 1 ]] || fail "the internal action pins use different commits: $(tr '\n' ' ' <<< "$shas")"
 
 # The base branch: the pull request base in CI, main otherwise. A local
 # clone may call the Cacti remote something other than origin.
@@ -55,9 +55,9 @@ for remote in origin upstream; do
 	fi
 done
 
-if [ "$(git -C "$root" rev-parse --is-shallow-repository)" = true ]; then
+if [[ "$(git -C "$root" rev-parse --is-shallow-repository)" = true ]]; then
 	fail 'the checkout is shallow; the ancestry check needs fetch-depth: 0'
-elif [ -z "$base" ]; then
+elif [[ -z "$base" ]]; then
 	fail "no origin/$base_branch or upstream/$base_branch ref to check the pins against"
 else
 	while IFS= read -r sha; do
@@ -79,7 +79,7 @@ else
 	done <<< "$shas"
 fi
 
-if [ "$failures" -gt 0 ]; then
+if [[ "$failures" -gt 0 ]]; then
 	echo "$failures check(s) failed"
 	exit 1
 fi

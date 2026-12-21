@@ -17,26 +17,26 @@ fail() {
 shopt -s nullglob
 
 workflows=("$root"/.github/workflows/*.yml "$root"/.github/workflows/*.yaml)
-[ "${#workflows[@]}" -gt 0 ] || fail 'no workflows found'
+[[ "${#workflows[@]}" -gt 0 ]] || fail 'no workflows found'
 for workflow in "${workflows[@]}"; do
 	file=$(basename "$workflow")
 	name=${file%.*}
-	[ "$file" = "$name.yml" ] || fail "$file: use the .yml extension"
-	[ "$name" = workflow-checks ] && continue
-	[ -f "$root/docs/$name.md" ] || fail "$file has no docs/$name.md"
-	[ -f "$root/tests/$name.sh" ] || fail "$file has no tests/$name.sh"
+	[[ "$file" = "$name.yml" ]] || fail "$file: use the .yml extension"
+	[[ "$name" = workflow-checks ]] && continue
+	[[ -f "$root/docs/$name.md" ]] || fail "$file has no docs/$name.md"
+	[[ -f "$root/tests/$name.sh" ]] || fail "$file has no tests/$name.sh"
 done
 
 actions=("$root"/actions/*/)
-[ "${#actions[@]}" -gt 0 ] || fail 'no composite actions found'
+[[ "${#actions[@]}" -gt 0 ]] || fail 'no composite actions found'
 for action in "${actions[@]}"; do
 	name=$(basename "$action")
-	[ -f "$action/action.yml" ] || fail "actions/$name has no action.yml"
+	[[ -f "$action/action.yml" ]] || fail "actions/$name has no action.yml"
 	grep -qx -- "## \`$name\`" "$root/docs/actions.md" || fail "docs/actions.md has no ## \`$name\` section"
 	grep -qwF -- "$name" "$root/tests/actions.sh" || fail "tests/actions.sh does not check actions/$name"
 done
 
-if [ "$failures" -gt 0 ]; then
+if [[ "$failures" -gt 0 ]]; then
 	echo "$failures check(s) failed"
 	exit 1
 fi

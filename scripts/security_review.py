@@ -228,7 +228,7 @@ def review_decision(review: str, stop_reason: "str | None", gaps: "list[str] | N
 
 
 # Lines the prompt no longer asks for and that must not be published.
-_EXPLOIT_LINE = re.compile(r"^\s*(?:[-*]\s*)?\**\s*exploit path\s*\**\s*:", re.IGNORECASE)
+_EXPLOIT_LINE = re.compile(r"^\s*(?:[-*]\s*)?(?:\*+\s*)?exploit path\s*(?:\*+\s*)?:", re.IGNORECASE)
 
 
 def _without_decision_line(lines: "list[str]") -> "list[str]":

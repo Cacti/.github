@@ -114,7 +114,9 @@ def allowed_values() -> str:
 def parse_classification(reply: str) -> "dict | None":
     """Return the classification object, or None when the reply is malformed."""
     text = reply.strip()
-    text = re.sub(r"(?:^```(?:json)?\s*)|(?:\s*```$)", "", text)
+    text = re.sub(r"^```(?:json)?\s*", "", text)
+    if text.endswith("```"):
+        text = text[:-3].rstrip()
     start, end = text.find("{"), text.rfind("}")
     if start < 0 or end < start:
         return None
