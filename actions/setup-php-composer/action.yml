@@ -56,7 +56,7 @@ runs:
 
     - name: Setup PHP ${{ inputs.php-version }}
       # No release tag treats PHP 8.6 as stable yet; 2.40.0 predates that change.
-      uses: shivammathur/setup-php@5ce7e2e576dd15b63ab967b972e95cf477a3a6a0 # main 2026-12-07, after 2.40.0
+      uses: shivammathur/setup-php@03f1790a3e1665de6b6f61cf3d7c08852bad595a # main 2026-12-07, after 2.40.0
       with:
         php-version: ${{ inputs.php-version }}
         coverage: ${{ inputs.coverage }}
