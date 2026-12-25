@@ -13,13 +13,13 @@ fail() {
 	failures=$((failures + 1))
 }
 
-[ "$(yq '.on.workflow_call.inputs.tools_ref.required' "$workflow")" = true ] || fail 'tools_ref is not required'
-[ "$(yq '.on.workflow_call.inputs.tools_ref | has("default")' "$workflow")" = false ] || fail 'tools_ref has a default'
+[[ "$(yq '.on.workflow_call.inputs.tools_ref.required' "$workflow")" = true ]] || fail 'tools_ref is not required'
+[[ "$(yq '.on.workflow_call.inputs.tools_ref | has("default")' "$workflow")" = false ]] || fail 'tools_ref has a default'
 # shellcheck disable=SC2016
-[ "$(yq '.jobs.validate-i18n.steps[] | select(.with.path == ".cacti-i18n-tools") | .with.ref' "$workflow")" = '${{ inputs.tools_ref }}' ] || fail 'the i18n tools are not checked out at tools_ref'
+[[ "$(yq '.jobs.validate-i18n.steps[] | select(.with.path == ".cacti-i18n-tools") | .with.ref' "$workflow")" = '${{ inputs.tools_ref }}' ]] || fail 'the i18n tools are not checked out at tools_ref'
 
 script=$(yq '.jobs.validate-i18n.steps[] | select(.name == "Validate inputs") | .run' "$workflow")
-[ -n "$script" ] || { echo 'FAIL: no Validate inputs step'; exit 1; }
+[[ -n "$script" ]] || { echo 'FAIL: no Validate inputs step'; exit 1; }
 
 sha=0123456789012345678901234567890123456789
 
@@ -30,9 +30,9 @@ check() {
 	shift
 	env -i PATH="$PATH" PO_GLOB='locales/po/*.po' POT_PATH=locales/po/cacti.pot INPUT_BASE= TOOLS_REF=$sha \
 		"$@" bash -e -c "$script" > /dev/null 2>&1 || status=$?
-	if [ "$expected" = 0 ] && [ "$status" != 0 ]; then
+	if [[ "$expected" = 0 ]] && [[ "$status" != 0 ]]; then
 		fail "rejected: $*"
-	elif [ "$expected" != 0 ] && [ "$status" = 0 ]; then
+	elif [[ "$expected" != 0 ]] && [[ "$status" = 0 ]]; then
 		fail "accepted: $*"
 	fi
 }
@@ -73,7 +73,7 @@ if xargs -0 -a /dev/null true 2> /dev/null; then
 	grep -qx 'po_count=2' "$tmp/output" || fail "changed catalogs not counted as 2: $(tr '\n' ' ' < "$tmp/output")"
 	grep -qx 'pot_changed=0' "$tmp/output" || fail 'an unchanged template was counted'
 	list=$(sed -n 's/^list=//p' "$tmp/output")
-	[ "$(tr '\0' '\n' < "$list" | sort | tr '\n' '|')" = 'locales/po/de.po|locales/po/pt BR.po|' ] || fail 'the changed list is not NUL-delimited paths'
+	[[ "$(tr '\0' '\n' < "$list" | sort | tr '\n' '|')" = 'locales/po/de.po|locales/po/pt BR.po|' ]] || fail 'the changed list is not NUL-delimited paths'
 
 	# Records the argument count and the last argument of each call.
 	cat > "$tmp/bin/msgfmt" <<-'EOF'
@@ -91,16 +91,16 @@ if xargs -0 -a /dev/null true 2> /dev/null; then
 	mkdir -p "$repo/tests/tools"
 	printf 'import sys\nopen(sys.argv[0] + ".args", "w").write("|".join(sorted(sys.argv[1:])))\n' > "$repo/tests/tools/audit_po.py"
 	(cd "$repo" && env -i PATH="$PATH" BASE= CHANGED="$list" bash -e -c "$audit_run") || fail 'the audit step failed'
-	[ "$(cat "$repo/tests/tools/audit_po.py.args" 2> /dev/null)" = 'locales/po/de.po|locales/po/pt BR.po' ] \
+	[[ "$(cat "$repo/tests/tools/audit_po.py.args" 2> /dev/null)" = 'locales/po/de.po|locales/po/pt BR.po' ]] \
 		|| fail "audit_po.py did not get the spaced name as one argument: $(cat "$repo/tests/tools/audit_po.py.args" 2> /dev/null)"
 	rm -rf "$tmp"
-elif [ -n "${CI:-}" ]; then
+elif [[ -n "${CI:-}" ]]; then
 	fail 'the changed-list test needs GNU xargs'
 else
 	echo 'SKIP: the changed-list test needs GNU xargs'
 fi
 
-if [ "$failures" -gt 0 ]; then
+if [[ "$failures" -gt 0 ]]; then
 	echo "$failures check(s) failed"
 	exit 1
 fi

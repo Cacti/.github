@@ -29,7 +29,7 @@ PLUGIN_SECTION = PROMPTS / "security-review-plugin.md"
 # setup.php comes from the pull request; only this much of it is read.
 MAX_SETUP_BYTES = 1_000_000
 
-_INSTALL_FUNCTION = re.compile(r"^[ \t]*function[ \t]+&?[ \t]*plugin_[A-Za-z0-9_]+_install[ \t]*\(", re.M | re.I)
+_INSTALL_FUNCTION = re.compile(r"^[ \t]*function[ \t]+(?:&[ \t]*)?plugin_[A-Za-z0-9_]+_install[ \t]*\(", re.M | re.I)
 
 
 def is_plugin(repo):
