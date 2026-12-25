@@ -15,6 +15,9 @@ key, else the stated floor, else the `setup.php` guard, else `fallback_php`):
 - the latest Cacti release, unless compat names the next unreleased version:
   every released Cacti refuses such a plugin, so the branch is the only entry.
 
+The `develop` entry runs on at least PHP 8.3, the minimum that Cacti 1.3
+requires, even when the plugin's floor is lower.
+
 An entry that cannot run fails with the reason: a compat older than Cacti
 1.2.0, which has no command line installer, or a compat beyond the next
 release.

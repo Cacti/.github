@@ -55,7 +55,8 @@ PINNED_RELEASES = frozenset(
 # newest PHP its compat release supports. Sources, in Cacti/cacti:
 #   7.4  CHANGELOG 1.2.8 issue#3120 (PHP 7.4 incompatibilities)
 #   8.0  CHANGELOG 1.2.17 issue#4001 (Ensure Cacti can support PHP 8)
-#   8.1  .github/workflows/syntax.yml adds 8.1 at release/1.2.22; issue#4853
+#   8.1  CHANGELOG 1.2.22 issue#4853 (PHP 8.1 deprecation warnings); syntax.yml
+#        lints 8.1 from release/1.2.21, the release that adds the file
 #   8.2  .github/workflows/syntax.yml adds 8.2 at release/1.2.23; issue#5068
 #   8.3  CHANGELOG 1.2.27 issue#5622
 #   8.4  CHANGELOG 1.2.29 issue#5986
@@ -70,6 +71,10 @@ PHP_FIRST_CACTI = {
     (8, 4): (1, 2, 29),
     (8, 5): (1, 2, 31),
 }
+
+# The PHP that Cacti 1.3 (the develop branch) requires: "php": "^8.3" in its
+# composer.json and CACTI_PHP_VERSION_MINIMUM 8.3.0.
+CACTI_1_3_MIN_PHP = (8, 3)
 
 # Third-party, test and generated trees: not the plugin's own schema or setup.
 EXCLUDED_DIRS = re.compile(r"(^|/)(tests?|vendor|node_modules|\.github|docs|locales)/")
@@ -283,6 +288,9 @@ FLOOR_PATTERNS = (
     re.compile(r"\bPHP\s*>=\s*(\d+\.\d+)", re.I),
     re.compile(r"\b(?:minimum(?:\s+of)?|at\s+least)\s+PHP\s*(\d+\.\d+)", re.I),
 )
+# A CHANGELOG entry such as "Fix warnings on PHP 8.4+" names the PHP it
+# fixes; there only require, minimum, at least and >= wording is a floor.
+EXPLICIT_FLOOR_PATTERNS = tuple(FLOOR_PATTERNS[i] for i in (2, 4, 5, 6, 7))
 # A clause about the test suite or CI states what is tested, not a floor.
 FLOOR_CONTEXT_SKIP = re.compile(
     r"\b(?:tests?|tested|testing|CI|suite|coverage|xdebug|workflows?|matrix|lints?|experimental"
@@ -319,8 +327,10 @@ def segments(text, markdown):
         yield numbers, current
 
 
-def floor_statements(text, markdown=True):
-    """Return [(line, version tuple, excerpt)] for each PHP floor stated."""
+def floor_statements(text, markdown=True, explicit=False):
+    """Return [(line, version tuple, excerpt)] for each PHP floor stated;
+    explicit reads only require, minimum, at least and >= wording."""
+    patterns = EXPLICIT_FLOOR_PATTERNS if explicit else FLOOR_PATTERNS
     found = []
     for numbers, parts in segments(text, markdown):
         joined = " ".join(parts)
@@ -333,7 +343,7 @@ def floor_statements(text, markdown=True):
             clause = joined[start:end]
             if FLOOR_CONTEXT_SKIP.search(clause):
                 continue
-            for pattern in FLOOR_PATTERNS:
+            for pattern in patterns:
                 m = pattern.search(clause)
                 if not m:
                     continue
@@ -365,30 +375,416 @@ def composer_floor(text):
 
 _VID = r"(\d)(\d\d)(\d\d)\b"
 _VC = r"version_compare\(\s*(?:PHP_VERSION|phpversion\(\))\s*,\s*['\"](\d+)\.(\d+)[^'\"]*['\"]"
-# A refusal: "PHP_VERSION_ID < 80200" or "80200 > PHP_VERSION_ID" in any
-# context, and "PHP_VERSION_ID >= 80200" only when returned, as a
-# check_config or support helper does. A feature switch such as
-# "if (PHP_VERSION_ID >= 80100) { ... }" is not a floor.
+_GE = r"\s*,\s*['\"](?:>=|ge)['\"]\s*\)"
+# Two shapes refuse an older PHP. A "below" test (PHP_VERSION_ID < 80200,
+# a negated >= check, PHP_MAJOR_VERSION < 8) counts only when its block
+# refuses: returns false, dies, exits, throws or logs or raises a message.
+# A ">=" test counts only when it is returned, as a check_config or support
+# helper does. A feature switch such as "if (PHP_VERSION_ID < 80300) {
+# polyfill }" or "if (PHP_VERSION_ID >= 80100) { ... }" is not a floor.
+BELOW, RETURNED = "below", "returned"
 GUARD_PATTERNS = (
-    (re.compile(r"PHP_VERSION_ID\s*\)?\s*<\s*" + _VID), False),
-    (re.compile(r"\b" + _VID[:-2] + r"\s*>\s*\(?\s*PHP_VERSION_ID"), False),
-    (re.compile(r"PHP_VERSION_ID\s*\)?\s*>=\s*" + _VID), True),
-    (re.compile(_VC + r"\s*,\s*['\"](?:<|lt)['\"]"), False),
-    (re.compile(_VC + r"\s*\)\s*<\s*0"), False),
-    (re.compile(_VC + r"\s*,\s*['\"](?:>=|ge)['\"]"), True),
-    (re.compile(_VC + r"\s*\)\s*>=\s*0"), True),
+    (re.compile(r"PHP_VERSION_ID\s*\)?\s*<\s*" + _VID), BELOW),
+    (re.compile(r"\b" + _VID[:-2] + r"\s*>\s*\(?\s*PHP_VERSION_ID"), BELOW),
+    (re.compile(r"!\s*\(\s*(?:\([^()]*\?\?\s*)?PHP_VERSION_ID\s*\)?\s*>=\s*" + _VID), BELOW),
+    (re.compile(r"\bPHP_MAJOR_VERSION\s*<\s*(\d+)\b"), BELOW),
+    (re.compile(_VC + r"\s*,\s*['\"](?:<|lt)['\"]"), BELOW),
+    (re.compile(_VC + r"\s*\)\s*<\s*0"), BELOW),
+    (re.compile(_VC + r"\s*\)\s*===?\s*-1"), BELOW),
+    (re.compile(r"!\s*" + _VC + _GE), BELOW),
+    (re.compile(_VC + _GE + r"\s*===?\s*false\b"), BELOW),
+    (re.compile(r"PHP_VERSION_ID\s*\)?\s*>=\s*" + _VID), RETURNED),
+    (re.compile(_VC + r"\s*,\s*['\"](?:>=|ge)['\"]"), RETURNED),
+    (re.compile(_VC + r"\s*\)\s*>=\s*0"), RETURNED),
 )
+# Cacti calls plugin_NAME_install and plugin_NAME_check_config and nothing else
+# (lib/plugins.php): _enable, _upgrade and _check_upgrade are never called.
+INSTALL_HOOK = re.compile(r"plugin_\w+?_(?:install|check_config)")
+FUNCTION_DECL = re.compile(r"\bfunction\s+&?\s*([A-Za-z_]\w*)\s*\(")
+CLOSURE = re.compile(r"\bfunction\b\s*&?\s*(?:[A-Za-z_]\w*\s*)?\(")
+IF_OPEN = re.compile(r"\b(?:else)?if\s*\(")
+HEREDOC = re.compile(r"<<<[ \t]*(['\"]?)([A-Za-z_]\w*)\1\r?\n")
+
+
+def _blank(buf, start, end):
+    for i in range(start, end):
+        if buf[i] not in "\r\n":
+            buf[i] = " "
+
+
+def php_views(text):
+    """Two copies of PHP source with the same offsets and line numbers: one
+    with comments blanked, one with comments and the contents of strings and
+    heredocs blanked too. Patterns that read a string, such as the '8.2' of a
+    version_compare(), use the first; structure (braces, calls, statements)
+    uses the second, so nothing in a comment or a string can be mistaken for
+    code."""
+    code, skeleton = list(text), list(text)
+    size, i = len(text), 0
+    while i < size:
+        char = text[i]
+        if text.startswith("//", i) or (char == "#" and not text.startswith("#[", i)):
+            end = text.find("\n", i)
+            end = size if end < 0 else end
+            stop = text.find("?>", i, end)
+            end = end if stop < 0 else stop
+            _blank(code, i, end)
+            _blank(skeleton, i, end)
+            i = end
+        elif text.startswith("/*", i):
+            end = text.find("*/", i + 2)
+            end = size if end < 0 else end + 2
+            _blank(code, i, end)
+            _blank(skeleton, i, end)
+            i = end
+        elif char in "'\"`":
+            end = i + 1
+            while end < size and text[end] != char:
+                end += 2 if text[end] == "\\" else 1
+            _blank(skeleton, i + 1, min(end, size))
+            i = end + 1
+        elif text.startswith("<<<", i) and (m := HEREDOC.match(text, i)):
+            closing = re.compile(r"^[ \t]*" + re.escape(m.group(2)) + r"\b", re.M).search(text, m.end())
+            end = closing.start() if closing else size
+            _blank(skeleton, m.end(), end)
+            i = end
+        else:
+            i += 1
+    return "".join(code), "".join(skeleton)
+
+
+def match_close(text, start, opener, closer):
+    """Index of the bracket that closes the one at text[start], or -1."""
+    depth = 0
+    for i in range(start, len(text)):
+        if text[i] == opener:
+            depth += 1
+        elif text[i] == closer:
+            depth -= 1
+            if depth == 0:
+                return i
+    return -1
+
+
+def signature_end(text, start):
+    """Index of the '{', ';' or '}' that follows a parameter list (past any
+    return type or use clause), or the end of the text."""
+    m = re.compile(r"[{};]").search(text, start)
+    return m.start() if m else len(text)
+
+
+def php_functions(skeleton):
+    """Named functions declared outside any other function body, as
+    (name, declaration start, body open brace, body close brace) in order.
+    Closures and functions declared inside a body belong to that body."""
+    found, pos = [], 0
+    while m := FUNCTION_DECL.search(skeleton, pos):
+        pos = m.end()
+        close_paren = match_close(skeleton, m.end() - 1, "(", ")")
+        if close_paren < 0:
+            continue
+        brace = signature_end(skeleton, close_paren + 1)
+        if brace >= len(skeleton) or skeleton[brace] != "{":
+            continue
+        close = match_close(skeleton, brace, "{", "}")
+        close = len(skeleton) - 1 if close < 0 else close
+        found.append((m.group(1), m.start(), brace, close))
+        pos = close + 1
+    return found
+
+
+def without_nested_functions(skeleton, functions):
+    """The skeleton with every closure and nested named function inside a
+    function body blanked, so a return or a call in one is not the body's."""
+    flat = list(skeleton)
+    for _name, _start, brace, close in functions:
+        pos = brace + 1
+        while (m := CLOSURE.search(skeleton, pos, close)) is not None:
+            close_paren = match_close(skeleton, m.end() - 1, "(", ")")
+            body = signature_end(skeleton, close_paren + 1) if close_paren >= 0 else close
+            if body >= close or skeleton[body] != "{":
+                pos = m.end()
+                continue
+            end = match_close(skeleton, body, "{", "}")
+            end = close if end < 0 else end
+            _blank(flat, m.start(), end + 1)
+            pos = end + 1
+    return "".join(flat)
+
+
+def statement_end(text, start):
+    """Index of the ';' that ends the statement starting at start."""
+    depth = 0
+    for i in range(start, len(text)):
+        if text[i] in "([{":
+            depth += 1
+        elif text[i] in ")]}":
+            depth -= 1
+        elif text[i] == ";" and depth <= 0:
+            return i
+    return len(text)
+
+
+def php_ifs(flat, first, last):
+    """The if and elseif statements between first and last as dicts: the
+    condition span, the controlled block's interior text, and the statement
+    that follows the whole if."""
+    found, pos = [], first
+    while (m := IF_OPEN.search(flat, pos, last)) is not None:
+        pos = m.end()
+        close_paren = match_close(flat, m.end() - 1, "(", ")")
+        if close_paren < 0:
+            continue
+        i = close_paren + 1
+        while i < last and flat[i].isspace():
+            i += 1
+        if i >= last or flat[i] == ":":
+            continue
+        if flat[i] == "{":
+            end = match_close(flat, i, "{", "}")
+            if end < 0:
+                continue
+            block, after = flat[i + 1 : end], end + 1
+        else:
+            end = statement_end(flat, i)
+            block, after = flat[i : end + 1], end + 1
+        found.append({"start": m.start(), "cond": (m.end(), close_paren), "block": block, "after": flat[after:last]})
+    return found
+
+
+def top_level(text):
+    """Text with everything inside nested braces blanked, so a refusal that
+    only some paths reach does not count as the block's own."""
+    out, depth = [], 0
+    for char in text:
+        if char == "{":
+            depth += 1
+            out.append(" ")
+        elif char == "}":
+            depth -= 1
+            out.append(" ")
+        else:
+            out.append(char if depth == 0 or char in "\r\n" else " ")
+    return "".join(out)
+
+
+def split_top(text, separator):
+    """Split on a separator that sits outside any parentheses, as (start, end) spans."""
+    spans, depth, start, i = [], 0, 0, 0
+    while i < len(text):
+        if text[i] in "([":
+            depth += 1
+        elif text[i] in ")]":
+            depth -= 1
+        elif depth == 0 and text.startswith(separator, i):
+            spans.append((start, i))
+            start, i = i + len(separator), i + len(separator) - 1
+        i += 1
+    spans.append((start, len(text)))
+    return spans
+
+
+def calls_to(text, name):
+    """(start, end) of each call of the plain function `name`, with its arguments."""
+    spans = []
+    for m in re.finditer(r"(?<![\w$>:])" + re.escape(name) + r"\s*\(", text):
+        if re.search(r"\bfunction\s*&?\s*$", text[max(0, m.start() - 20) : m.start()]):
+            continue
+        end = match_close(text, m.end() - 1, "(", ")")
+        if end >= 0:
+            spans.append((m.start(), end + 1))
+    return spans
+
+
+def mark_calls(text, name, variable=None):
+    """The text with each call of `name`, and each use of `variable`, as "@H"."""
+    for start, end in reversed(calls_to(text, name)):
+        text = text[:start] + "@H" + text[end:]
+    if variable:
+        text = re.sub(re.escape(variable) + r"(?!\w)", "@H", text)
+    return text
+
+
+NEGATIVE = re.compile(r"!@H|@H===?false|false===?@H")
+
+
+def refuses_when_false(condition, name, variable=None):
+    """True when the condition is true exactly because the helper said no:
+    "!h()", "h() === false", "h() == false", "false === h()", alone or as one
+    of several alternatives joined by "||"."""
+    marked = mark_calls(condition, name, variable)
+    for start, end in split_top(marked, "||"):
+        part = re.sub(r"[\s()]", "", marked[start:end])
+        if NEGATIVE.fullmatch(part):
+            return True
+    return False
+
+
+def passes_when_true(condition, name, variable=None):
+    """True when the condition is just the helper's result."""
+    return re.sub(r"[\s()]", "", mark_calls(condition, name, variable)) == "@H"
+
+
+def at_top(body, offset):
+    """True when offset is not inside any braces of body."""
+    return body.count("{", 0, offset) == body.count("}", 0, offset)
+
+
+def block_refuses(block, hook, returns=True):
+    """True when the block, at its own level, refuses: returns false, dies,
+    exits or throws. A bare return (or null, or 0) refuses too, but only in a
+    check_config hook that otherwise returns true, since Cacti reads that
+    hook's result as true or false and an install hook's only as exactly false."""
+    own = top_level(block)
+    if re.search(r"(?<![\w$])(?:die|exit|throw)\b", own, re.I):
+        return True
+    if not returns:
+        return False
+    if re.search(r"\breturn\s+false\s*;", own, re.I):
+        return True
+    name, body = hook
+    return (
+        name.endswith("_check_config")
+        and bool(re.search(r"\breturn\s+true\s*;", body, re.I))
+        and bool(re.search(r"\breturn\s*(?:null|0)?\s*;", own, re.I))
+    )
+
+
+def hook_refuses(hook, name):
+    """True when the hook (name, text) refuses on the helper `name` returning
+    false: an if on the call, or on a variable it was stored in, whose block
+    refuses; the same if with a block that returns true followed by a return
+    false; or, in check_config, returning the helper's result."""
+    hook_name, body = hook
+    ifs = [f for f in php_ifs(body, 0, len(body)) if at_top(body, f["start"])]
+    for found in ifs:
+        condition = body[found["cond"][0] : found["cond"][1]]
+        if refuses_when_false(condition, name) and block_refuses(found["block"], hook):
+            return True
+        if (
+            passes_when_true(condition, name)
+            and re.fullmatch(r"\s*return\s+true\s*;?\s*", top_level(found["block"]), re.I)
+            and re.match(r"\s*return\s+false\s*;", found["after"], re.I)
+        ):
+            return True
+    for m in re.finditer(r"(\$\w+)\s*=\s*(?=(?<![\w$>:])" + re.escape(name) + r"\s*\()", body):
+        call = calls_to(body[m.end() :], name)
+        if not call or call[0][0] != 0 or not re.match(r"\s*;", body[m.end() + call[0][1] :]):
+            continue
+        stored = m.end() + call[0][1]
+        for found in ifs:
+            if found["cond"][0] < stored or re.search(
+                re.escape(m.group(1)) + r"\s*=(?!=)", body[stored : found["cond"][0]]
+            ):
+                continue
+            condition = body[found["cond"][0] : found["cond"][1]]
+            if refuses_when_false(condition, name, m.group(1)) and block_refuses(found["block"], hook):
+                return True
+    if hook_name.endswith("_check_config"):
+        stored = re.findall(r"(\$\w+)\s*=\s*(?<![\w$>:])" + re.escape(name) + r"\s*\(", body)
+        for m in re.finditer(r"\breturn\b", body):
+            if not at_top(body, m.start()):
+                continue
+            text = body[m.end() : statement_end(body, m.end())]
+            for variable in (None, *stored):
+                expression = mark_calls(text, name, variable)
+                expression = re.sub(r"[\s()]", "", re.sub(r"\(\s*bool\s*\)", "", expression))
+                if "||" not in expression and "@H" in expression.split("&&"):
+                    return True
+    return False
+
+
+class PhpSource:
+    """setup.php parsed enough to tell what a hook refuses on."""
+
+    def __init__(self, text):
+        self.code, skeleton = php_views(text)
+        self.functions = php_functions(skeleton)
+        self.flat = without_nested_functions(skeleton, self.functions)
+
+    def function_at(self, offset):
+        """The function whose body holds offset, or None for top-level code."""
+        return next((f for f in self.functions if f[2] <= offset <= f[3]), None)
+
+    def hooks(self):
+        for name, _start, brace, close in self.functions:
+            if INSTALL_HOOK.fullmatch(name):
+                yield name, self.flat[brace + 1 : close]
+
+    def helper_refuses(self, name):
+        """True when an install, enable, upgrade or check_config hook refuses
+        on the helper `name`. A helper that nothing calls, that only a
+        non-hook function calls, or that only gates a require_once is not a
+        guard."""
+        return any(hook_refuses(hook, name) for hook in self.hooks())
+
+    def enforced(self, offset, kind):
+        """True when the version test at offset refuses an older PHP."""
+        function = self.function_at(offset)
+        if function is None:
+            # Top-level functions are bound before the file runs, so only
+            # stopping the script refuses; a top-level return does not.
+            if kind == RETURNED:
+                return False
+            return any(
+                self.controls(found, offset, self.flat) and block_refuses(found["block"], ("", ""), returns=False)
+                for found in php_ifs(self.flat, 0, len(self.flat))
+            )
+        name = function[0]
+        body = self.flat[function[2] + 1 : function[3]]
+        local = offset - function[2] - 1
+        if not at_top(body, local):
+            return False
+        hook = INSTALL_HOOK.fullmatch(name)
+        if kind == RETURNED:
+            return bool(hook) or self.helper_refuses(name)
+        for found in php_ifs(body, 0, len(body)):
+            if self.controls(found, local, body):
+                if not at_top(body, found["start"]):
+                    return False
+                return block_refuses(found["block"], (name, body)) and (bool(hook) or self.helper_refuses(name))
+        return False
+
+    @staticmethod
+    def controls(found, offset, text):
+        """True when the if's condition holds the version test at offset as
+        a whole alternative, not one half of an &&."""
+        start, stop = found["cond"]
+        if not start <= offset < stop:
+            return False
+        condition = text[start:stop]
+        first, last = next(
+            (a, b) for a, b in split_top(condition, "||") if a <= offset - start < b or b == len(condition)
+        )
+        return len(split_top(condition[first:last], "&&")) == 1
+
+
+def returned_comparison(flat, m):
+    """True when the ">=" test is the value a return statement hands back:
+    "return (...) >= N;", optionally behind "$v ??" and before "&&" or a
+    closing parenthesis, not negated, not in a ternary."""
+    line_start = flat.rfind("\n", 0, m.start()) + 1
+    before = flat[line_start : m.start()]
+    after = flat[m.end() : flat.find(";", m.end()) if ";" in flat[m.end() :] else len(flat)]
+    return bool(
+        re.fullmatch(r"\s*return\s*[(\s]*(?:\$\w+(?:\[[^\]]*\])*\s*\?\?\s*)?", before)
+        and re.fullmatch(r"[\s)]*(?:&&.*)?", after, re.S)
+    )
 
 
 def guard_floor(setup_text):
     """The PHP version setup.php refuses below, as (version, line)."""
+    source = PhpSource(setup_text)
     best = None
-    for pattern, needs_return in GUARD_PATTERNS:
-        for m in pattern.finditer(setup_text):
-            line_start = setup_text.rfind("\n", 0, m.start()) + 1
-            if needs_return and not re.match(r"\s*return\b", setup_text[line_start : m.start()]):
+    for pattern, kind in GUARD_PATTERNS:
+        for m in pattern.finditer(source.code):
+            if source.flat[m.start()].isspace() or source.flat[m.start()] != source.code[m.start()]:
                 continue
-            version = (int(m.group(1)), int(m.group(2)))
+            if kind == RETURNED and not returned_comparison(source.flat, m):
+                continue
+            if not source.enforced(m.start(), kind):
+                continue
+            version = (int(m.group(1)), int(m.group(2)) if m.lastindex and m.lastindex >= 2 else 0)
             if best is None or vcmp(version, best[0]) > 0:
                 best = (version, line_at(setup_text, m.start()))
     return best
@@ -422,7 +818,7 @@ def stated_floors(tree, root, info_comments, version=None):
     if history and version and not history.endswith("README.md"):
         section = changelog_section(tree.read(history), version)
         for line, text in section[1] if section else []:
-            for _, floor, _ in floor_statements(text, markdown=False)[:1]:
+            for _, floor, _ in floor_statements(text, markdown=False, explicit=True)[:1]:
                 floors.append(("CHANGELOG", history, line, floor))
     return [(source, path, line, php_minor(floor)) for source, path, line, floor in floors if floor]
 
@@ -789,9 +1185,23 @@ ADD_COLUMN_SQL = re.compile(
 BREAKING_SQL = re.compile(
     r"\b(?i:DROP\s+TABLE)\b(?!\s+IF\s+EXISTS\s+[`'\"]?\w*(?:te?mp)\w*)"
     r"|\bDROP\s+COLUMN\b|\bALTER\s+TABLE\s+[`'\"]?\w+[`'\"]?\s+DROP\s+(?!INDEX|KEY|PRIMARY|FOREIGN|CONSTRAINT)"
-    r"|\bRENAME\s+(?:TABLE|COLUMN|TO)\b|\bCHANGE\s+(?:COLUMN\s+)?[`]?\w+[`]?\s+[`]?\w+[`]?\s+[a-z]*(?:INT|CHAR|TEXT|BLOB|DATE|TIME|DOUBLE|FLOAT|DECIMAL|ENUM)"
+    r"|\bRENAME\s+(?:TABLE|COLUMN|TO)\b"
     r"|\bdb_remove_column\s*\(|\bapi_plugin_db_drop"
 )
+# "CHANGE old new TYPE" renames a column only when the two names differ;
+# "CHANGE c c INT" just modifies it.
+CHANGE_COLUMN = re.compile(
+    r"\bCHANGE\s+(?:COLUMN\s+)?`?(\w+)`?\s+`?(\w+)`?\s+"
+    r"(?i:[a-z]*(?:INT|CHAR|TEXT|BLOB|DATE|TIME|DOUBLE|FLOAT|DECIMAL|ENUM))"
+)
+
+
+def breaks_schema(text):
+    if BREAKING_SQL.search(text):
+        return True
+    return any(m.group(1).lower() != m.group(2).lower() for m in CHANGE_COLUMN.finditer(text))
+
+
 FUNCTION_DEF = re.compile(
     r"^\s*(?:(?:public|private|protected|static|final|abstract)\s+)*function\s+&?(\w+)\s*\(", re.M
 )
@@ -908,26 +1318,72 @@ def release_tags(repo):
     return tags
 
 
-def overrides(repo, old, new, section_lines, labels):
-    found = []
+def is_ancestor(repo, older, newer):
+    """True when older is an ancestor of (or equal to) newer."""
+    older_sha = git(repo, "rev-parse", "--verify", "-q", f"{older}^{{commit}}", check=False).strip()
+    base = git(repo, "merge-base", older, newer, check=False).strip()
+    return bool(older_sha) and base == older_sha
+
+
+def tag_for(tags, version):
+    """The tag naming version, comparing 3.0 and 3.0.0 as equal, or None."""
+    return next((t for v, t in tags.items() if vcmp(v, version) == 0), None)
+
+
+OVERRIDE_TRAILER = re.compile(r"^Semver-Override:[ \t]*(\S.*)$", re.I | re.M)
+
+
+def merged_pull_request_labels(sha, token, repository):
+    """Labels of the merged pull requests that contain sha, from the API."""
+    if not (token and repository and re.fullmatch(r"[\w.-]+/[\w.-]+", repository)):
+        return []
+    try:
+        pulls = api_get(f"{API}/repos/{repository}/commits/{sha}/pulls", token)
+    except (urllib.error.URLError, OSError, ValueError):
+        return []
+    if not isinstance(pulls, list):
+        return []
+    return [
+        str(label.get("name", ""))
+        for pull in pulls
+        if isinstance(pull, dict) and pull.get("merged_at")
+        for label in pull.get("labels") or []
+        if isinstance(label, dict)
+    ]
+
+
+def overrides(repo, old, new, section_lines, labels, tag=None, trusted_only=False):
+    """Return (applied, ignored) overrides.
+
+    Only a maintainer controls a semver-override label (it needs triage
+    access) and the message of an annotated release tag. A commit message,
+    including the tagged commit's, and a CHANGELOG line can come from any
+    contributor, and a lightweight tag has no message of its own, so with
+    trusted_only (blocking mode) those are listed as ignored instead of
+    applied."""
+    trusted, authored = [], []
     for label in labels:
         if label.lower().startswith("semver-override"):
-            found.append(f"pull request label {label!r}")
+            trusted.append(f"pull request label {label!r}")
+    if tag and git(repo, "cat-file", "-t", f"refs/tags/{tag}", check=False).strip() == b"tag":
+        message = git(repo, "for-each-ref", "--format=%(contents)", f"refs/tags/{tag}").decode(errors="replace")
+        for m in OVERRIDE_TRAILER.finditer(message):
+            trusted.append(f"annotated tag {tag}: Semver-Override: {m.group(1).strip()}")
     log = git(
-        repo, "log", "--format=%h%x1f%(trailers:key=Semver-Override,valueonly,separator=%x1e)%x1d", f"{old}..{new}"
+        repo, "log", "--format=%H%x1f%(trailers:key=Semver-Override,valueonly,separator=%x1e)%x1d", f"{old}..{new}"
     ).decode(errors="replace")
     for record in log.split("\x1d"):
         sha, _, values = record.strip().partition("\x1f")
         for value in filter(None, (v.strip() for v in values.split("\x1e"))):
-            found.append(f"commit {sha} trailer Semver-Override: {value}")
+            authored.append(f"commit {sha[:7]} trailer Semver-Override: {value}")
     for line, text in section_lines:
         m = re.search(r"semver-override:\s*(.+)", text, re.I)
         if m:
-            found.append(f"CHANGELOG line {line}: {m.group(1).strip()}")
-    return found
+            authored.append(f"CHANGELOG line {line}: {m.group(1).strip()}")
+    return (trusted, authored) if trusted_only else (trusted + authored, [])
 
 
-def semver(repo, info_path, head="HEAD", tag=None, base=None, labels=()):
+def semver(repo, info_path, head="HEAD", tag=None, base=None, labels=(), trusted_only=False):
     """Return (findings, summary dict)."""
     head_tree = GitTree(repo, head)
     facts = plugin_facts(head_tree, info_path)
@@ -940,28 +1396,57 @@ def semver(repo, info_path, head="HEAD", tag=None, base=None, labels=()):
         if base_facts and base_facts["version"] == new:
             return [], {"skipped": f"INFO version {vstr(new)} is unchanged"}
 
+    # The baseline is the newest tag below the new version on any branch,
+    # so a tag cut elsewhere is not skipped. A higher tag fails the check
+    # when this commit descends from it (a downgrade) or when it is on the
+    # same or a lower release line. A maintenance branch does not descend
+    # from the newer release, so 1.0.1 after 2.0 passes there.
     tags = release_tags(repo)
     if tag:
-        tags.pop(tag_version(tag), None)
+        tags = {v: t for v, t in tags.items() if t != tag}
     found = []
     released = sorted(tags, key=vkey)
-    if released and vcmp(new, released[-1]) <= 0:
-        same = vcmp(new, released[-1]) == 0 or new in tags
+    same = tag_for(tags, new)
+    higher = [
+        v
+        for v in released
+        if vcmp(v, new) > 0 and (vkey(v)[:2] <= vkey(new)[:2] or is_ancestor(repo, f"refs/tags/{tags[v]}", head))
+    ]
+    if same or higher:
         found.append(
             finding(
                 "version",
                 ERROR,
-                f"Version {vstr(new)} is {'already released' if same else 'lower than the released'} "
-                f"{tags[released[-1]] if not same else tags.get(new, released[-1])}",
+                f"Version {vstr(new)} is "
+                + (f"already released as {same}" if same else f"lower than the released {tags[higher[-1]]}"),
                 info_path,
                 facts["keys"]["version"][1],
             )
         )
     older = [v for v in released if vcmp(v, new) < 0]
     if not older:
+        if released and not (same or higher):
+            found.append(
+                finding(
+                    "version",
+                    ERROR,
+                    f"Version {vstr(new)} is lower than every release tag ({tags[released[0]]} is the lowest), "
+                    "so there is no previous release to compare with",
+                    info_path,
+                    facts["keys"]["version"][1],
+                )
+            )
         return found, {"new": vstr(new), "previous": None}
     prev = older[-1]
     prev_tag = tags[prev]
+    if not is_ancestor(repo, f"refs/tags/{prev_tag}", head):
+        found.append(
+            finding(
+                "version",
+                NOTICE,
+                f"The previous release {prev_tag} is not an ancestor of this commit; it is still the baseline",
+            )
+        )
     actual = bump_level(prev, new)
     gap = version_gap(prev, new)
     if gap:
@@ -1024,10 +1509,16 @@ def semver(repo, info_path, head="HEAD", tag=None, base=None, labels=()):
     if required <= actual:
         found += [finding("semver", NOTICE, d[1], d[2], d[3]) for d in detections if d[0] == PATCH]
         return found, summary
-    applied = overrides(repo, prev_tag, head, section_lines, labels)
+    applied, ignored = overrides(repo, prev_tag, head, section_lines, labels, tag, trusted_only)
+    if ignored:
+        summary["override_ignored"] = ignored
     severity = NOTICE if applied else ERROR
     if applied:
         summary["override"] = applied
+    # An accepted override stays visible: a warning keeps it in the pull
+    # request comment and opens the release issue.
+    for item in applied:
+        found.append(finding("semver", WARNING, f"Semver gate overridden by {item}"))
     for level, message, path, line, *at_base in detections:
         # A location at the previous tag names a file the new commit may not
         # have; "base" keeps it out of the file annotations.
@@ -1153,7 +1644,7 @@ def structural_changes(repo, old, new, root, old_tree, new_tree, old_src, new_sr
     base_corpus = {line.strip() for text in old_src.values() for line in lines_of(text)}
     for path, line, text in added_lines(repo, old, new, sorted(new_src)):
         stripped = text.strip()
-        if not BREAKING_SQL.search(text) or stripped.startswith(("//", "*", "#", "/*")) or stripped in base_corpus:
+        if not breaks_schema(text) or stripped.startswith(("//", "*", "#", "/*")) or stripped in base_corpus:
             continue
         func = enclosing_function(new_src[path], line) or ""
         if "uninstall" in func.lower():
@@ -1193,7 +1684,16 @@ def matrix(tree, info_path, releases, fallback_php):
         entries.append({"label": "oldest compat", "cacti_ref": "", "php": php, "error": "INFO has no readable compat"})
     elif vcmp(compat, latest) > 0 and vkey(compat) in {vkey(u) for u in upcoming_releases(latest)}:
         branch = upcoming_branch(compat, latest)
-        entries.append({"label": f"upcoming compat {vstr(compat)} ({branch})", "cacti_ref": branch, "php": php})
+        # Cacti 1.3 (develop) needs a newer PHP than the plugin may state:
+        # composer.json requires ^8.3 there, so the branch runs on at least that.
+        branch_php = max(floor, CACTI_1_3_MIN_PHP, key=vkey) if vkey(compat) >= vkey((1, 3, 0)) else floor
+        entries.append(
+            {
+                "label": f"upcoming compat {vstr(compat)} ({branch})",
+                "cacti_ref": branch,
+                "php": f"{branch_php[0]}.{branch_php[1]}",
+            }
+        )
     elif vcmp(compat, latest) > 0:
         entries.append(
             {
@@ -1233,11 +1733,16 @@ def matrix(tree, info_path, releases, fallback_php):
 # ---------------------------------------------------------------------------
 
 
-def clean(text):
-    """Make text from the plugin repository safe inside a Markdown table cell
-    and a code span: no backticks, pipes, line breaks or mentions."""
-    text = re.sub(r"[\x00-\x1f\x7f]", " ", str(text)).replace("`", "'").replace("|", "\\|")
-    return text.replace("@", "&#64;")
+def code(text):
+    """Render text from the plugin repository as a Markdown code span that
+    is safe in a table cell. Inside a code span GitHub renders no links,
+    images, HTML, autolinks or mentions; the fence is longer than any run of
+    backticks in the text, and pipes are escaped so the cell does not split."""
+    text = re.sub(r"[\x00-\x1f\x7f]", " ", str(text)).replace("|", "\\|")
+    if not text.strip():
+        return ""
+    fence = "`" * (max((len(run) for run in re.findall(r"`+", text)), default=0) + 1)
+    return f"{fence} {text} {fence}"
 
 
 def render(report):
@@ -1253,21 +1758,21 @@ def render(report):
     if semver_summary.get("previous"):
         out.append("")
         out.append(
-            f"Version {semver_summary['new']} after {clean(semver_summary['previous'])}: "
+            f"Version {semver_summary['new']} after {code(semver_summary['previous'])}: "
             f"a {semver_summary['bump']} bump; the changes need at least {semver_summary['required']}."
         )
     elif semver_summary.get("skipped"):
         out.append("")
-        out.append(f"Semver gate skipped: {clean(semver_summary['skipped'])}.")
+        out.append(f"Semver gate skipped: {code(semver_summary['skipped'])}.")
     for item in semver_summary.get("override", []):
-        out.append(f"- Override: {clean(item)}")
+        out.append(f"- Override: {code(item)}")
+    for item in semver_summary.get("override_ignored", []):
+        out.append(f"- Not applied in blocking mode (use the label or the release tag): {code(item)}")
     if findings:
         out += ["", "| Severity | Check | Where | Finding |", "| --- | --- | --- | --- |"]
         for f in sorted(findings, key=lambda f: ({ERROR: 0, WARNING: 1, NOTICE: 2}[f["severity"]], f["check"])):
             where = f"{f['file']}:{f['line']}" if f.get("file") and f.get("line") else (f.get("file") or "")
-            out.append(
-                f"| {f['severity']} | {f['check']} | {('`' + clean(where) + '`') if where else ''} | {clean(f['message'])} |"
-            )
+            out.append(f"| {f['severity']} | {f['check']} | {code(where)} | {code(f['message'])} |")
     out += [
         "",
         "Overrides: a `semver-override` pull request label, a `Semver-Override: <reason>` commit trailer, "
@@ -1282,7 +1787,16 @@ def annotate(findings, blocking):
         level = f["severity"] if blocking else ("warning" if f["severity"] == ERROR else f["severity"])
         location = ""
         if f.get("file") and not f.get("ref", None) == "base":
-            location = f" file={f['file']}" + (f",line={f['line']}" if f.get("line") else "")
+            # Workflow command properties escape %, CR, LF, ":" and ",".
+            path = (
+                str(f["file"])
+                .replace("%", "%25")
+                .replace("\r", "%0D")
+                .replace("\n", "%0A")
+                .replace(":", "%3A")
+                .replace(",", "%2C")
+            )
+            location = f" file={path}" + (f",line={f['line']}" if f.get("line") else "")
         message = re.sub(r"[\r\n]", " ", f["message"]).replace("%", "%25")
         print(f"::{level}{location}::{message}")
 
@@ -1401,6 +1915,11 @@ def main(argv=None):
         p.add_argument("--out", help="write the findings to this JSON file")
         if name == "semver":
             p.add_argument("--labels", default="[]", help="JSON list of pull request label names")
+            p.add_argument(
+                "--trusted-overrides-only",
+                action="store_true",
+                help="accept only a semver-override label or a trailer in an annotated release tag",
+            )
         if name == "matrix":
             p.add_argument("--fallback-php", default="8.2")
     p = sub.add_parser("publish")
@@ -1449,8 +1968,22 @@ def main(argv=None):
         result = {"findings": lint(tree, args.info, cacti_releases(token), base, args.tag)}
     else:
         labels = json.loads(args.labels) if args.labels else []
+        if args.tag and args.trusted_overrides_only:
+            # A release has no pull request labels of its own; use the
+            # labels of the merged pull request that brought in the commit.
+            tagged = git(
+                args.plugin, "rev-parse", "--verify", "-q", f"refs/tags/{args.tag}^{{commit}}", check=False
+            ).decode()
+            if tagged.strip():
+                labels += merged_pull_request_labels(tagged.strip(), token, os.environ.get("GITHUB_REPOSITORY"))
         findings, summary = semver(
-            args.plugin, args.info, args.ref, args.tag, args.base, [str(label) for label in labels if label]
+            args.plugin,
+            args.info,
+            args.ref,
+            args.tag,
+            args.base,
+            [str(label) for label in labels if label],
+            args.trusted_overrides_only,
         )
         result = {"findings": findings, "semver": summary}
     text = json.dumps(result, indent=2)
