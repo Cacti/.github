@@ -29,6 +29,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+from .ai_review import fence
 from .core_functions import FUNCTIONS, WORK, find_functions, matching_paren, split_top_level, tokenize
 
 COMMENT_MARKER = "<!-- cacti-core-compat -->"
@@ -532,12 +533,6 @@ def check(core, compat, diff_text, plugin_dir):
 # ---------------------------------------------------------------------------
 
 VERDICTS = {"compatible", "incompatible", "unsure"}
-
-
-def fence(tag, text):
-    # The closing tag cannot appear inside the block, so input cannot end the fence early.
-    escaped = text.replace(f"</{tag}", "<\\/" + tag)
-    return f"<{tag}>\n{escaped}\n</{tag}>"
 
 
 def build_judge_message(report, plugin_dir, diff_text, info_text):
